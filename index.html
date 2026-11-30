@@ -259,7 +259,7 @@ table{min-width:620px}#tv{padding:12px}#tv .tvhead{align-items:flex-start;gap:8p
 <div id="tv"><button class="tvclose" id="tvclosebtn" onclick="closeTV()">✕ Tutup TV</button><div class="tvhead"><div class="tvtitle">LIGA 678 · TABLE TENNIS LEAGUE 2026 / 2027</div><div id="tvdate"></div></div><div id="tvcontent"></div></div>
 <script>
 const STORAGE='liga678-v1';
-const cats={A:18,B:12};let state;
+const cats={A:18,B:12};let state,localStateCacheUnavailable=false;
 const DEFAULT_SCHEDULE_SETTINGS={durationMinutes:18,matchesPerDay:13,perCategory:{A:9,B:4},order:'alternating',startTime:'20:00',endTime:'00:00'};
 const DEFAULT_TOURNAMENT_SETTINGS={format:'round-robin',bestOf:5,groupSize:4,qualifiersPerGroup:2,groups:{},bracketSlots:{},bracketDrawFinalized:{}};
 function localDateISO(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
@@ -625,6 +625,8 @@ autoScheduleMatches(inter,DEFAULT_SCHEDULE_SETTINGS);return {players,matches:int
 function load(){try{let x=JSON.parse(localStorage.getItem(STORAGE));state=x&&x.players&&x.matches?x:makeState()}catch(e){state=makeState()}if(!state.scheduleSettings)state.scheduleSettings={...DEFAULT_SCHEDULE_SETTINGS,perCategory:{...DEFAULT_SCHEDULE_SETTINGS.perCategory}};if(!state.tournamentSettings)state.tournamentSettings={...DEFAULT_TOURNAMENT_SETTINGS,groups:{},bracketSlots:{},bracketDrawFinalized:{}};if(!state.competitionId)state.competitionId='liga678-initial';if(typeof state.tvBlocked==='undefined')state.tvBlocked=false;if(!state.competitionTitle)state.competitionTitle='LIGA 678 · TABLE TENNIS LEAGUE 2026 / 2027';migrateLegacyBracketDraw(state.tournamentSettings,state.matches);resolveTournamentBrackets(state);save()}
 function persistLocalState(){
   const cachedState=JSON.parse(JSON.stringify(state));
+  // Archived competitions remain in Firebase; exclude nested copies from the browser cache.
+  cachedState.archives={};
   const stripEvidenceImages=value=>{
     if(Array.isArray(value)){value.forEach(stripEvidenceImages);return}
     if(!value||typeof value!=='object')return;
@@ -634,7 +636,20 @@ function persistLocalState(){
     Object.values(value).forEach(stripEvidenceImages);
   };
   stripEvidenceImages(cachedState);
-  localStorage.setItem(STORAGE,JSON.stringify(cachedState));
+  try{
+    localStorage.setItem(STORAGE,JSON.stringify(cachedState));
+    localStateCacheUnavailable=false;
+    return true;
+  }catch(error){
+    if(error?.name!=='QuotaExceededError'&&error?.code!==22&&error?.code!==1014)throw error;
+    localStateCacheUnavailable=true;
+    console.warn('Local state cache is full; Firebase remains the source for competition data.',error);
+    return false;
+  }
+}
+function setFirebaseStatus(message){
+  const status=document.getElementById('cloudstatus');
+  if(status)status.textContent=localStateCacheUnavailable?`${message} · cache lokal penuh, memakai Firebase`:message;
 }
 function save(cloud=true){
   resolveTournamentBrackets(state);
@@ -1995,14 +2010,14 @@ window.deleteFieldEvidence=async(matchIndex,key)=>{
   if(window.getDashboardPage?.()==='bukti')window.renderDashboard?.();
 };
 
- window.cloudWallpaperSave=async cfg=>{if(auth.currentUser?.uid!==adminUid){document.getElementById('cloudstatus').textContent='Background lokal berubah; login admin untuk sinkronisasi';return}try{await set(wallRef,{image:cfg.image,opacity:cfg.opacity,updatedAt:Date.now(),updatedBy:adminUid});document.getElementById('cloudstatus').textContent='Background TV dan perangkat tersinkron'}catch(e){document.getElementById('cloudstatus').textContent='Gagal sinkron background: '+e.message}};
+ window.cloudWallpaperSave=async cfg=>{if(auth.currentUser?.uid!==adminUid){setFirebaseStatus('Background lokal berubah; login admin untuk sinkronisasi');return}try{await set(wallRef,{image:cfg.image,opacity:cfg.opacity,updatedAt:Date.now(),updatedBy:adminUid});setFirebaseStatus('Background TV dan perangkat tersinkron')}catch(e){setFirebaseStatus('Gagal sinkron background: '+e.message)}};
  onValue(wallRef,s=>{if(s.exists()){let cfg=s.val();if(cfg.image&&typeof cfg.opacity==='number'){wallCfg={image:cfg.image,opacity:Math.max(0,Math.min(1,cfg.opacity))};applyWallpaper();try{localStorage.setItem('liga678-wallpaper',JSON.stringify(wallCfg))}catch(e){}if(document.getElementById('wallOpacity')){document.getElementById('wallOpacity').value=Math.round(wallCfg.opacity*100);document.getElementById('wallPct').textContent=Math.round(wallCfg.opacity*100)+'%'}}}},e=>console.warn('Wallpaper sync error',e));
  window.firebaseLogin=async()=>{try{await signInWithEmailAndPassword(auth,document.getElementById('adminemail').value.trim(),document.getElementById('adminpass').value);document.getElementById('authstatus').textContent='Login berhasil';}catch(e){document.getElementById('authstatus').textContent='Login gagal: '+e.message}};
  window.firebaseLogout=async()=>{try{await signOut(auth);document.getElementById('authstatus').textContent='Logout';}catch(e){document.getElementById('authstatus').textContent=e.message}};
- window.cloudSave=async data=>{if(suppress)return;if(!auth.currentUser||auth.currentUser.uid!==adminUid){document.getElementById('cloudstatus').textContent='Perubahan lokal saja · admin belum login';return;}try{await set(dataRef,data);document.getElementById('cloudstatus').textContent='Online · data tersimpan'}catch(e){document.getElementById('cloudstatus').textContent='Gagal menyimpan: '+e.message}};
+ window.cloudSave=async data=>{if(suppress)return;if(!auth.currentUser||auth.currentUser.uid!==adminUid){setFirebaseStatus('Perubahan lokal saja · admin belum login');return;}try{await set(dataRef,data);setFirebaseStatus('Online · data tersimpan')}catch(e){setFirebaseStatus('Gagal menyimpan: '+e.message)}};
 window.createNewCompetitionCloud=async data=>{if(auth.currentUser?.uid!==adminUid)throw new Error('Hanya Admin yang dapat membuat kompetisi baru.');await set(dataRef,data);return true};
- const snap=await get(dataRef);if(snap.exists()){const cloudData=snap.val();window.cloudApply(cloudData);document.getElementById('cloudstatus').textContent=Array.isArray(cloudData?.players)&&Array.isArray(cloudData?.matches)?'Data cloud dimuat':'Data cloud tidak lengkap · memakai daftar lokal'}else document.getElementById('cloudstatus').textContent='Database kosong · login admin untuk mengunggah data awal';
- onValue(dataRef,s=>{if(s.exists()){const cloudData=s.val();suppress=true;window.cloudApply(cloudData);suppress=false;document.getElementById('cloudstatus').textContent=Array.isArray(cloudData?.players)&&Array.isArray(cloudData?.matches)?'Online · tersinkron':'Data cloud tidak lengkap · memakai daftar lokal'}},e=>document.getElementById('cloudstatus').textContent='Koneksi error: '+e.message);
+ const snap=await get(dataRef);if(snap.exists()){const cloudData=snap.val();window.cloudApply(cloudData);setFirebaseStatus(Array.isArray(cloudData?.players)&&Array.isArray(cloudData?.matches)?'Data cloud dimuat':'Data cloud tidak lengkap · memakai daftar lokal')}else setFirebaseStatus('Database kosong · login admin untuk mengunggah data awal');
+ onValue(dataRef,s=>{if(s.exists()){const cloudData=s.val();suppress=true;window.cloudApply(cloudData);suppress=false;setFirebaseStatus(Array.isArray(cloudData?.players)&&Array.isArray(cloudData?.matches)?'Online · tersinkron':'Data cloud tidak lengkap · memakai daftar lokal')}},e=>setFirebaseStatus('Koneksi error: '+e.message));
  onAuthStateChanged(auth,async user=>{
   if(user){
     document.getElementById('authstatus').textContent=
@@ -2072,7 +2087,7 @@ window.factoryResetCloud = async (defaultState, defaultWallpaper) => {
 
   return true;
 };
-}catch(e){document.getElementById('cloudstatus').textContent='Firebase error: '+e.message}
+}catch(e){setFirebaseStatus('Firebase error: '+e.message)}
 </script>\n<!-- UMPIRER MODULE: separate URL view (?view=umpire) -->
 <div id="umpireRoot" class="umpire-page" style="display:none;min-height:100vh;margin:auto">
  <h1 id="uTitle" class="umpire-title">678 LEAGUE 2026 / 2027</h1>
