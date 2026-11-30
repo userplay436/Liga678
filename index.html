@@ -799,17 +799,20 @@ async function createNewCompetition(){
   const title=document.getElementById('newCompetitionTitle').value.trim();
   const format=document.getElementById('newTournamentFormat').value;
   const bestOf=Number(document.getElementById('newTournamentBestOf').value);
+  const countA=Number(document.getElementById('newCompetitionCountA').value);
+  const countB=Number(document.getElementById('newCompetitionCountB').value);
   const groupSize=Number(document.getElementById('newTournamentGroupSize').value);
   const qualifiersPerGroup=Number(document.getElementById('newTournamentQualifiers').value);
   if(title.length<3||title.length>100)return alert('Nama kompetisi harus 3–100 karakter.');
+  if(![countA,countB].every(Number.isInteger)||countA<2||countB<2||countA>128||countB>128)return alert('Jumlah peserta harus 2 sampai 128 per kategori.');
   if(!['round-robin','single-elimination','groups-knockout'].includes(format)||![3,5,7].includes(bestOf))return alert('Pilih format kompetisi dan Best of yang valid.');
   if(format==='groups-knockout'&&(!Number.isInteger(groupSize)||groupSize<2||groupSize>8||!Number.isInteger(qualifiersPerGroup)||qualifiersPerGroup<1||qualifiersPerGroup>=groupSize))return alert('Ukuran grup 2–8 peserta dan jumlah qualifier harus lebih kecil dari ukuran grup.');
-  if(!confirm(`Kompetisi saat ini akan diarsipkan tanpa menghapus skor atau foto. Kompetisi baru “${title}” akan dibuat dengan ${format==='round-robin'?'LIGA / LEAGUE / ROUND ROBIN':format==='single-elimination'?'SISTEM GUGUR':'BABAK PENYISIHAN / POOL - GUGUR'} · Best of ${bestOf}. Lanjutkan?`))return;
+  if(!confirm(`Kompetisi saat ini akan diarsipkan tanpa menghapus skor atau foto. Kompetisi baru “${title}” akan dibuat dengan ${format==='round-robin'?'LIGA / LEAGUE / ROUND ROBIN':format==='single-elimination'?'SISTEM GUGUR':'BABAK PENYISIHAN / POOL - GUGUR'} · Best of ${bestOf} · Peserta A ${countA} dan B ${countB}. Lanjutkan?`))return;
   const previousState=state;
   const expectedCompetitionId=state.competitionId||'liga678-initial';
   const archiveId=`competition-${Date.now()}`;
   const archives={...(state.archives||{}),[archiveId]:makeFullCompetitionArchive(state,window.scoreHistoryData||{})};
-  const players=state.players.map(player=>({...player}));
+  const players=makeCompetitionPlayers(countA,countB);
   const tournamentSettings={format,bestOf,groupSize,qualifiersPerGroup,groups:{},bracketSlots:{},bracketDrawFinalized:{}};
   const matches=buildTournamentMatches(players,tournamentSettings);
   const competitionId='C'+Date.now();
@@ -970,6 +973,11 @@ function settingsPage(){
         <label>Format turnamen <select id="newTournamentFormat" onchange="toggleGroupSettings()"><option value="round-robin">LIGA / LEAGUE / ROUND ROBIN</option><option value="single-elimination">SISTEM GUGUR</option><option value="groups-knockout">BABAK PENYISIHAN / POOL - GUGUR</option></select></label>
         <label>Format skor <select id="newTournamentBestOf"><option value="3">Best of 3</option><option value="5" selected>Best of 5</option><option value="7">Best of 7</option></select></label>
       </div>
+      <div class="row" style="margin-top:10px">
+        <label>Jumlah peserta Kategori A <input id="newCompetitionCountA" type="number" min="2" max="128" value="${state.players.filter(player=>player.cat==='A').length}"></label>
+        <label>Jumlah peserta Kategori B <input id="newCompetitionCountB" type="number" min="2" max="128" value="${state.players.filter(player=>player.cat==='B').length}"></label>
+      </div>
+      <div class="muted">Nama peserta yang sudah ada dipertahankan. Peserta tambahan dibuat dengan nama default; peserta yang dikurangi tetap tersimpan dalam arsip kompetisi aktif.</div>
       <div id="newTournamentGroupFields" class="row hidden" style="margin-top:10px">
         <label>Ukuran grup <input id="newTournamentGroupSize" type="number" min="2" max="8" value="4"></label>
         <label>Qualifier per grup <input id="newTournamentQualifiers" type="number" min="1" max="7" value="2"></label>
@@ -994,16 +1002,6 @@ function settingsPage(){
       </div>
       <p class="muted">Jumlah pertandingan × durasi harus muat dalam rentang waktu. Jika satu kategori habis lebih dulu, slot kosong dapat diisi kategori lain.</p>
       <button class="primary" onclick="saveScheduleSettings()">Simpan &amp; Atur Ulang Jadwal</button>
-    </div>
-
-    <div class="card">
-      <h2>Pengaturan Jumlah Peserta</h2>
-      <div class="row">
-        <label>Kategori A <input id="countA" type="number" min="2" max="128" value="${state.players.filter(player=>player.cat==='A').length}"></label>
-        <label>Kategori B <input id="countB" type="number" min="2" max="128" value="${state.players.filter(player=>player.cat==='B').length}"></label>
-        <button class="primary" onclick="resizeParticipants()">Terapkan jumlah &amp; buat jadwal</button>
-      </div>
-      <div class="muted">Maksimal 128 peserta per kategori. Jadwal atau bagan akan disusun ulang sesuai format aktif; skor yang masih cocok dipertahankan bila memungkinkan.</div>
     </div>
 
     ${backgroundPanel()}
@@ -1207,7 +1205,23 @@ function rebuildSchedule(preserve=true){
   state.matches=autoScheduleMatches(generated,currentScheduleSettings(),idSeed);
   resolveTournamentBrackets(state);
 }
-function resizeParticipants(){let a=Number(document.getElementById('countA').value),b=Number(document.getElementById('countB').value);if(!Number.isInteger(a)||!Number.isInteger(b)||a<2||b<2||a>128||b>128)return alert('Jumlah peserta harus 2 sampai 128 per kategori.');let oldCounts={A:state.players.filter(p=>p.cat==='A').length,B:state.players.filter(p=>p.cat==='B').length};if(a===oldCounts.A&&b===oldCounts.B)return alert('Jumlah peserta tidak berubah.');const format=currentTournamentSettings().format;const confirmation=format==='round-robin'?'Jadwal LIGA / LEAGUE / ROUND ROBIN akan dibuat ulang. Skor dari pasangan pemain yang sama akan dipertahankan. Peserta yang dikeluarkan dan skor mereka akan hilang. Lanjutkan?':'Jadwal dan bagan akan disusun ulang sesuai format aktif. Skor yang masih cocok dipertahankan bila memungkinkan; peserta yang dikeluarkan dan skor mereka akan hilang. Lanjutkan?';if(!confirm(confirmation))return;for(let c of ['A','B']){let count=c==='A'?a:b,ps=state.players.filter(p=>p.cat===c);if(ps.length>count){let keep=ps.slice(0,count).map(p=>p.id);state.players=state.players.filter(p=>p.cat!==c||keep.includes(p.id))}else if(ps.length<count){let nums=ps.map(p=>Number(p.id.slice(1)));for(let i=ps.length;i<count;i++){let id=c+String(Math.max(0,...nums)+1).padStart(2,'0');nums.push(Number(id.slice(1)));state.players.push({id,cat:c,name:'Peserta '+id})}}}rebuildSchedule(true);save();render();alert('Jumlah peserta dan jadwal berhasil diperbarui.')}
+function makeCompetitionPlayers(countA,countB){
+  const players=[];
+  for(const [category,count] of [['A',countA],['B',countB]]){
+    const existing=state.players.filter(player=>player.cat===category);
+    const selected=existing.slice(0,count).map(player=>({...player}));
+    const usedIds=new Set(existing.map(player=>player.id));
+    let nextNumber=Math.max(0,...existing.map(player=>Number(String(player.id).slice(1))).filter(Number.isFinite));
+    while(selected.length<count){
+      let id;
+      do{id=category+String(++nextNumber).padStart(2,'0')}while(usedIds.has(id));
+      usedIds.add(id);
+      selected.push({id,cat:category,name:`Peserta ${id}`});
+    }
+    players.push(...selected);
+  }
+  return players;
+}
 function rename(id,n){let p=player(id);p.name=n.trim()||p.name;save();render()}
 function removePlayer(id){if(!confirm('Hapus peserta dan pertandingan yang melibatkan peserta ini?'))return;state.players=state.players.filter(p=>p.id!==id);rebuildSchedule(true);save();render()}
 function matchLine(m){let o=outcome(m);let sets=(m.sets||[]).map(s=>`${s.a}-${s.b}`).join(' · ');return `<div class="card matchcard"><div><div class="matchmeta">${m.id} · Kategori ${m.cat} · Round ${m.round} · ${h(formatDateWithDay(m.date))} ${m.start||''}</div><div class="player">${h(player(m.p1).name)} <span class="muted">vs</span> ${h(player(m.p2).name)}</div><div class="muted">${sets}</div></div><div>${o?`<span class="pill done">Selesai ${o.wa}-${o.wb}</span>`:`<span class="pill">Terjadwal</span>`}</div></div>`}
