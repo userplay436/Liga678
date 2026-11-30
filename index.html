@@ -818,7 +818,7 @@ async function createNewCompetition(){
   try{
     persistLocalState();
     if(!window.createNewCompetitionCloud)throw new Error('Fungsi Firebase kompetisi baru belum siap.');
-    await window.createNewCompetitionCloud(state);
+    await window.createNewCompetitionCloud(state,archiveId);
     window.scoreHistoryData={};
     current='dashboard';nav();render();
     alert('Kompetisi baru berhasil dibuat. Kompetisi sebelumnya tersimpan di arsip lokal backup state.');
@@ -1922,7 +1922,7 @@ if(isTVMode()){
 </script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getDatabase, ref, get, set, onValue, push, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { getDatabase, ref, get, set, onValue, push, update, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
  const firebaseConfig = { apiKey: "AIzaSyDfJ2Ke-D44h1q2MWrheQCy3mtmpL2wVao", authDomain: "turnamen-678.firebaseapp.com", databaseURL: "https://turnamen-678-default-rtdb.asia-southeast1.firebasedatabase.app", projectId: "turnamen-678", storageBucket: "turnamen-678.firebasestorage.app", messagingSenderId: "258532099973", appId: "1:258532099973:web:1b1f8c10d5bead875e26ec" };
  try{
@@ -1931,12 +1931,23 @@ import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from
 const toFirebasePayload=data=>JSON.parse(JSON.stringify(data));
 let firebaseWriteQueue=Promise.resolve(),pendingFirebaseWrites=0;
 window.addEventListener('beforeunload',event=>{if(pendingFirebaseWrites){event.preventDefault();event.returnValue=''}});
-function queueFirebaseDataWrite(data){
-  const payload=toFirebasePayload(data);
-  const write=firebaseWriteQueue.then(()=>set(dataRef,payload));
+function queueFirebaseOperation(operation){
+  const write=firebaseWriteQueue.then(operation);
   pendingFirebaseWrites++;
   firebaseWriteQueue=write.catch(()=>{});
   return write.finally(()=>{pendingFirebaseWrites--});
+}
+function queueFirebaseDataWrite(data,expectedCompetitionId=data?.competitionId||'liga678-initial'){
+  const payload=toFirebasePayload(data);
+  return queueFirebaseOperation(async()=>{
+    const result=await runTransaction(dataRef,current=>{
+      if(current===null)return payload;
+      if((current.competitionId||'liga678-initial')!==expectedCompetitionId)return;
+      return payload;
+    },{applyLocally:false});
+    if(!result.committed)throw new Error('Data cloud aktif sudah berubah ke kompetisi lain. Muat ulang dashboard sebelum menyimpan.');
+    return result.snapshot;
+  });
 }
 let stopScoreHistory=null;
 
@@ -2027,7 +2038,7 @@ window.deleteFieldEvidence=async(matchIndex,key)=>{
  window.firebaseLogin=async()=>{try{await signInWithEmailAndPassword(auth,document.getElementById('adminemail').value.trim(),document.getElementById('adminpass').value);document.getElementById('authstatus').textContent='Login berhasil';}catch(e){document.getElementById('authstatus').textContent='Login gagal: '+e.message}};
  window.firebaseLogout=async()=>{try{await signOut(auth);document.getElementById('authstatus').textContent='Logout';}catch(e){document.getElementById('authstatus').textContent=e.message}};
  window.cloudSave=async data=>{if(suppress)return false;if(!auth.currentUser||auth.currentUser.uid!==adminUid){setFirebaseStatus('Perubahan lokal saja · admin belum login');return false;}setFirebaseStatus('Menyimpan ke Firebase…');try{await queueFirebaseDataWrite(data);if(!pendingFirebaseWrites)setFirebaseStatus('Online · data tersimpan');return true}catch(e){if(!pendingFirebaseWrites)setFirebaseStatus('Gagal menyimpan: '+e.message);return false}};
-window.createNewCompetitionCloud=async data=>{if(auth.currentUser?.uid!==adminUid)throw new Error('Hanya Admin yang dapat membuat kompetisi baru.');setFirebaseStatus('Menyimpan kompetisi ke Firebase…');try{await queueFirebaseDataWrite(data);if(!pendingFirebaseWrites)setFirebaseStatus('Online · data tersimpan');return true}catch(error){if(!pendingFirebaseWrites)setFirebaseStatus('Gagal menyimpan: '+error.message);throw error}};
+window.createNewCompetitionCloud=async(data,expectedCompetitionId)=>{if(auth.currentUser?.uid!==adminUid)throw new Error('Hanya Admin yang dapat membuat kompetisi baru.');setFirebaseStatus('Menyimpan kompetisi ke Firebase…');try{await queueFirebaseDataWrite(data,expectedCompetitionId);if(!pendingFirebaseWrites)setFirebaseStatus('Online · data tersimpan');return true}catch(error){if(!pendingFirebaseWrites)setFirebaseStatus('Gagal menyimpan: '+error.message);throw error}};
  const snap=await get(dataRef);if(snap.exists()){const cloudData=snap.val();window.cloudApply(cloudData);setFirebaseStatus(Array.isArray(cloudData?.players)&&Array.isArray(cloudData?.matches)?'Data cloud dimuat':'Data cloud tidak lengkap · memakai daftar lokal')}else setFirebaseStatus('Database kosong · login admin untuk mengunggah data awal');
  onValue(dataRef,s=>{if(s.exists()){const cloudData=s.val();suppress=true;window.cloudApply(cloudData);suppress=false;if(!pendingFirebaseWrites)setFirebaseStatus(Array.isArray(cloudData?.players)&&Array.isArray(cloudData?.matches)?'Online · tersinkron':'Data cloud tidak lengkap · memakai daftar lokal')}},e=>setFirebaseStatus('Koneksi error: '+e.message));
  onAuthStateChanged(auth,async user=>{
@@ -2085,15 +2096,25 @@ window.factoryResetCloud = async (defaultState, defaultWallpaper) => {
     throw new Error('Hanya Admin terverifikasi yang boleh melakukan reset.');
   }
 
-  await set(ref(db, 'liga678/data'), defaultState);
-  await set(ref(db, 'liga678/scoreHistory'), null);
-
-  await set(ref(db, 'liga678/wallpaper'), {
-    image: defaultWallpaper.image,
-    opacity: defaultWallpaper.opacity,
-    updatedAt: Date.now(),
-    updatedBy: adminUid
-  });
+  const updates={
+    'liga678/data':toFirebasePayload(defaultState),
+    'liga678/scoreHistory':null,
+    'liga678/wallpaper':{
+      image:defaultWallpaper.image,
+      opacity:defaultWallpaper.opacity,
+      updatedAt:Date.now(),
+      updatedBy:adminUid
+    }
+  };
+  setFirebaseStatus('Factory Reset sedang disimpan…');
+  try{
+    await queueFirebaseOperation(()=>update(ref(db),updates));
+    if(!pendingFirebaseWrites)setFirebaseStatus('Online · Factory Reset tersimpan');
+  }catch(error){
+    const message=`Firebase menolak reset data, riwayat skor, atau wallpaper. Periksa Realtime Database Rules untuk akses Admin: ${error.message}`;
+    if(!pendingFirebaseWrites)setFirebaseStatus('Gagal Factory Reset: '+message);
+    throw new Error(message);
+  }
 
   window.scoreHistoryData = {};
 
