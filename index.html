@@ -806,8 +806,9 @@ async function createNewCompetition(){
   if(format==='groups-knockout'&&(!Number.isInteger(groupSize)||groupSize<2||groupSize>8||!Number.isInteger(qualifiersPerGroup)||qualifiersPerGroup<1||qualifiersPerGroup>=groupSize))return alert('Ukuran grup 2–8 peserta dan jumlah qualifier harus lebih kecil dari ukuran grup.');
   if(!confirm(`Kompetisi saat ini akan diarsipkan tanpa menghapus skor atau foto. Kompetisi baru “${title}” akan dibuat dengan ${format==='round-robin'?'LIGA / LEAGUE / ROUND ROBIN':format==='single-elimination'?'SISTEM GUGUR':'BABAK PENYISIHAN / POOL - GUGUR'} · Best of ${bestOf}. Lanjutkan?`))return;
   const previousState=state;
-  const archiveId=state.competitionId||'liga678-initial';
-  const archives={...(state.archives||{}),[archiveId]:{...JSON.parse(JSON.stringify(state)),archivedAt:new Date().toISOString(),scoreHistory:JSON.parse(JSON.stringify(window.scoreHistoryData||{}))}};
+  const expectedCompetitionId=state.competitionId||'liga678-initial';
+  const archiveId=`competition-${Date.now()}`;
+  const archives={...(state.archives||{}),[archiveId]:makeFullCompetitionArchive(state,window.scoreHistoryData||{})};
   const players=state.players.map(player=>({...player}));
   const tournamentSettings={format,bestOf,groupSize,qualifiersPerGroup,groups:{},bracketSlots:{},bracketDrawFinalized:{}};
   const matches=buildTournamentMatches(players,tournamentSettings);
@@ -818,10 +819,10 @@ async function createNewCompetition(){
   try{
     persistLocalState();
     if(!window.createNewCompetitionCloud)throw new Error('Fungsi Firebase kompetisi baru belum siap.');
-    await window.createNewCompetitionCloud(state,archiveId);
+    await window.createNewCompetitionCloud(state,expectedCompetitionId);
     window.scoreHistoryData={};
     current='dashboard';nav();render();
-    alert('Kompetisi baru berhasil dibuat. Kompetisi sebelumnya tersimpan di arsip lokal backup state.');
+    alert('Kompetisi baru berhasil dibuat. Kompetisi sebelumnya tersimpan di arsip Firebase.');
   }catch(error){
     state=previousState;
     persistLocalState();
@@ -829,6 +830,121 @@ async function createNewCompetition(){
     alert('Kompetisi baru gagal dibuat: '+error.message);
   }
 }
+
+function archiveType(id,record){
+  if(record?.archiveType==='draw'||String(id).startsWith('draw-'))return 'draw';
+  if(record?.archiveType==='competition'||(Array.isArray(record?.players)&&Array.isArray(record?.matches)&&record?.tournamentSettings&&(record?.scheduleSettings||record?.created)))return 'competition';
+  return 'unknown';
+}
+function archiveManagerPanel(){
+  if(!window.adminHistoryAccess)return `<div class="card"><h2>Arsip Kompetisi Firebase</h2><div class="empty">Login sebagai Admin untuk melihat dan mengelola arsip.</div></div>`;
+  const entries=Object.entries(state.archives&&typeof state.archives==='object'?state.archives:{})
+    .filter(([,record])=>record&&typeof record==='object'&&!Array.isArray(record))
+    .sort((a,b)=>(Date.parse(b[1].archivedAt)||0)-(Date.parse(a[1].archivedAt)||0));
+  const rows=entries.map(([id,record])=>{
+    const type=archiveType(id,record),canLoad=type==='competition'&&Array.isArray(record.players)&&Array.isArray(record.matches);
+    const archivedTime=Date.parse(record.archivedAt);
+    const date=Number.isFinite(archivedTime)?new Date(archivedTime).toLocaleString('id-ID'):'Tanggal tidak diketahui';
+    const historyCount=record.scoreHistory&&typeof record.scoreHistory==='object'?Object.keys(record.scoreHistory).length:0;
+    const label=type==='competition'?'Kompetisi lengkap':type==='draw'?'Snapshot bagan':'Arsip lama';
+    return `<tr><td><b>${h(record.competitionTitle||record.competitionId||id)}</b><div class="muted">${h(id)}</div></td><td>${label}</td><td>${date}</td><td>${Array.isArray(record.players)?record.players.length:'—'}</td><td>${Array.isArray(record.matches)?record.matches.length:'—'}</td><td>${historyCount}</td><td><div class="row"><button class="small primary" data-archive-action="load" data-archive-id="${h(id)}" ${canLoad?'':'disabled title="Hanya arsip kompetisi lengkap yang dapat dimuat"'}>Muat</button><button class="small danger" data-archive-action="delete" data-archive-id="${h(id)}">Hapus</button></div></td></tr>`;
+  }).join('');
+  return `<div class="card"><div class="sectionhead"><div><h2>Arsip Kompetisi Firebase</h2><div class="muted">Kelola arsip kompetisi lengkap dan snapshot bagan yang tersimpan di Firebase. Memuat arsip lengkap akan mengarsipkan kompetisi aktif terlebih dahulu.</div></div><button class="primary" data-archive-action="save">Simpan Kompetisi Aktif ke Arsip</button></div>${entries.length?`<div class="tablewrap"><table><thead><tr><th>Kompetisi</th><th>Jenis</th><th>Waktu arsip</th><th>Peserta</th><th>Pertandingan</th><th>Riwayat skor</th><th>Aksi</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<div class="empty">Belum ada arsip di Firebase.</div>'}</div>`;
+}
+async function commitArchiveCollection(nextArchives){
+  const targetState=state,previousArchives=targetState.archives;
+  targetState.archives=nextArchives;
+  persistLocalState();
+  try{
+    if(!window.cloudSave)throw new Error('Koneksi Firebase belum siap.');
+    const saved=await window.cloudSave(targetState);
+    if(!saved)throw new Error(document.getElementById('cloudstatus')?.textContent||'Firebase menolak perubahan arsip.');
+  }catch(error){
+    if(state===targetState)targetState.archives=previousArchives;
+    persistLocalState();
+    throw error;
+  }
+}
+async function saveActiveCompetitionArchive(){
+  if(!window.adminHistoryAccess)return alert('Silakan login sebagai Admin untuk menyimpan arsip.');
+  const archives=state.archives&&typeof state.archives==='object'?state.archives:{};
+  const archiveId=`manual-${Date.now()}`;
+  try{
+    await commitArchiveCollection({...archives,[archiveId]:makeFullCompetitionArchive()});
+    render();
+    alert('Kompetisi aktif berhasil disimpan ke arsip Firebase.');
+  }catch(error){
+    render();
+    alert('Arsip gagal disimpan: '+error.message);
+  }
+}
+async function loadCompetitionArchive(archiveId){
+  if(!window.adminHistoryAccess)return alert('Silakan login sebagai Admin untuk memuat arsip.');
+  const record=state.archives?.[archiveId];
+  if(!record||archiveType(archiveId,record)!=='competition'||!Array.isArray(record.players)||!Array.isArray(record.matches))return alert('Arsip ini bukan arsip kompetisi lengkap yang dapat dimuat.');
+  if(!confirm(`Muat arsip “${record.competitionTitle||record.competitionId||archiveId}”?\n\nKompetisi aktif dan riwayat skornya akan diarsipkan terlebih dahulu, lalu diganti oleh arsip yang dipilih.`))return;
+  const previousState=state;
+  const previousCompetitionId=state.competitionId||'liga678-initial';
+  const archivedState=JSON.parse(JSON.stringify(record));
+  const archivedHistory=archivedState.scoreHistory&&typeof archivedState.scoreHistory==='object'?archivedState.scoreHistory:{};
+  delete archivedState.archiveType;
+  delete archivedState.archivedAt;
+  delete archivedState.scoreHistory;
+  const currentArchiveId=`before-load-${Date.now()}`;
+  const archives={
+    ...(archivedState.archives||{}),
+    ...(state.archives||{}),
+    [currentArchiveId]:makeFullCompetitionArchive(previousState,window.scoreHistoryData||{})
+  };
+  delete archivedState.archives;
+  const restoredState={
+    ...state,
+    ...archivedState,
+    scheduleSettings:archivedState.scheduleSettings||{...DEFAULT_SCHEDULE_SETTINGS,perCategory:{...DEFAULT_SCHEDULE_SETTINGS.perCategory}},
+    tournamentSettings:archivedState.tournamentSettings||{...DEFAULT_TOURNAMENT_SETTINGS,groups:{},bracketSlots:{},bracketDrawFinalized:{}},
+    archives
+  };
+  migrateLegacyBracketDraw(restoredState.tournamentSettings,restoredState.matches);
+  resolveTournamentBrackets(restoredState);
+  try{
+    if(!window.cloudLoadArchivedCompetition)throw new Error('Fungsi pemuatan arsip Firebase belum siap.');
+    await window.cloudLoadArchivedCompetition(restoredState,archivedHistory,previousCompetitionId);
+    state=restoredState;
+    window.scoreHistoryData=archivedHistory;
+    persistLocalState();
+    current='dashboard';nav();render();
+    alert('Arsip kompetisi berhasil dimuat. Kompetisi sebelumnya tersimpan sebagai arsip.');
+  }catch(error){
+    persistLocalState();
+    render();
+    alert('Arsip gagal dimuat: '+error.message);
+  }
+}
+async function deleteCompetitionArchive(archiveId){
+  if(!window.adminHistoryAccess)return alert('Silakan login sebagai Admin untuk menghapus arsip.');
+  const archives=state.archives&&typeof state.archives==='object'?state.archives:{};
+  const record=archives[archiveId];
+  if(!record)return alert('Arsip tidak ditemukan.');
+  if(!confirm(`Hapus arsip “${record.competitionTitle||record.competitionId||archiveId}” secara permanen dari Firebase? Tindakan ini tidak dapat dibatalkan.`))return;
+  const nextArchives={...archives};
+  delete nextArchives[archiveId];
+  try{
+    await commitArchiveCollection(nextArchives);
+    render();
+    alert('Arsip berhasil dihapus dari Firebase.');
+  }catch(error){
+    render();
+    alert('Arsip gagal dihapus: '+error.message);
+  }
+}
+document.addEventListener('click',event=>{
+  const button=event.target instanceof Element?event.target.closest('[data-archive-action]'):null;
+  if(!button)return;
+  const action=button.dataset.archiveAction,archiveId=button.dataset.archiveId;
+  if(action==='save')saveActiveCompetitionArchive();
+  else if(action==='load')loadCompetitionArchive(archiveId);
+  else if(action==='delete')deleteCompetitionArchive(archiveId);
+});
 
 function settingsPage(){
   return `
@@ -861,6 +977,8 @@ function settingsPage(){
       <p class="muted">LIGA / LEAGUE / ROUND ROBIN memakai sistem poin saat ini. SISTEM GUGUR dan BABAK PENYISIHAN / POOL - GUGUR membuat bagan pemenang otomatis; format pool-gugur memakai peringkat grup untuk menentukan bagan.</p>
       <button class="primary" onclick="createNewCompetition()">Arsipkan Kompetisi Aktif &amp; Mulai Baru</button>
     </div>
+
+    ${archiveManagerPanel()}
 
     <div class="card">
       <h2>Pengaturan Jadwal Otomatis</h2>
@@ -1337,9 +1455,15 @@ function shuffleArray(items){
   }
   return result;
 }
+function makeFullCompetitionArchive(competition=state,scoreHistory=window.scoreHistoryData||{}){
+  const snapshot=JSON.parse(JSON.stringify(competition));
+  delete snapshot.archives;
+  return {...snapshot,archiveType:'competition',archivedAt:new Date().toISOString(),scoreHistory:JSON.parse(JSON.stringify(scoreHistory||{}))};
+}
 function archiveCurrentTournamentDraw(){
   const archiveId=`draw-${Date.now()}`;
   state.archives={...(state.archives||{}),[archiveId]:JSON.parse(JSON.stringify({
+    archiveType:'draw',
     competitionId:state.competitionId,
     competitionTitle:state.competitionTitle,
     players:state.players,
@@ -2039,6 +2163,27 @@ window.deleteFieldEvidence=async(matchIndex,key)=>{
  window.firebaseLogout=async()=>{try{await signOut(auth);document.getElementById('authstatus').textContent='Logout';}catch(e){document.getElementById('authstatus').textContent=e.message}};
  window.cloudSave=async data=>{if(suppress)return false;if(!auth.currentUser||auth.currentUser.uid!==adminUid){setFirebaseStatus('Perubahan lokal saja · admin belum login');return false;}setFirebaseStatus('Menyimpan ke Firebase…');try{await queueFirebaseDataWrite(data);if(!pendingFirebaseWrites)setFirebaseStatus('Online · data tersimpan');return true}catch(e){if(!pendingFirebaseWrites)setFirebaseStatus('Gagal menyimpan: '+e.message);return false}};
 window.createNewCompetitionCloud=async(data,expectedCompetitionId)=>{if(auth.currentUser?.uid!==adminUid)throw new Error('Hanya Admin yang dapat membuat kompetisi baru.');setFirebaseStatus('Menyimpan kompetisi ke Firebase…');try{await queueFirebaseDataWrite(data,expectedCompetitionId);if(!pendingFirebaseWrites)setFirebaseStatus('Online · data tersimpan');return true}catch(error){if(!pendingFirebaseWrites)setFirebaseStatus('Gagal menyimpan: '+error.message);throw error}};
+window.cloudLoadArchivedCompetition=async(data,scoreHistory,expectedCompetitionId)=>{
+  if(auth.currentUser?.uid!==adminUid)throw new Error('Hanya Admin terverifikasi yang boleh memuat arsip.');
+  const payload=toFirebasePayload(data),historyPayload=toFirebasePayload(scoreHistory||{});
+  setFirebaseStatus('Memuat arsip kompetisi ke Firebase…');
+  try{
+    await queueFirebaseOperation(async()=>{
+      const result=await runTransaction(ref(db,'liga678'),current=>{
+        const activeData=current?.data;
+        if(activeData&&(activeData.competitionId||'liga678-initial')!==expectedCompetitionId)return;
+        return {...(current||{}),data:payload,scoreHistory:historyPayload};
+      },{applyLocally:false});
+      if(!result.committed)throw new Error('Kompetisi aktif di Firebase sudah berubah. Muat ulang dashboard lalu coba lagi.');
+    });
+    window.scoreHistoryData=historyPayload;
+    if(!pendingFirebaseWrites)setFirebaseStatus('Online · arsip kompetisi dimuat dan tersimpan');
+    return true;
+  }catch(error){
+    if(!pendingFirebaseWrites)setFirebaseStatus('Gagal memuat arsip: '+error.message);
+    throw error;
+  }
+};
  const snap=await get(dataRef);if(snap.exists()){const cloudData=snap.val();window.cloudApply(cloudData);setFirebaseStatus(Array.isArray(cloudData?.players)&&Array.isArray(cloudData?.matches)?'Data cloud dimuat':'Data cloud tidak lengkap · memakai daftar lokal')}else setFirebaseStatus('Database kosong · login admin untuk mengunggah data awal');
  onValue(dataRef,s=>{if(s.exists()){const cloudData=s.val();suppress=true;window.cloudApply(cloudData);suppress=false;if(!pendingFirebaseWrites)setFirebaseStatus(Array.isArray(cloudData?.players)&&Array.isArray(cloudData?.matches)?'Online · tersinkron':'Data cloud tidak lengkap · memakai daftar lokal')}},e=>setFirebaseStatus('Koneksi error: '+e.message));
  onAuthStateChanged(auth,async user=>{
@@ -2053,6 +2198,7 @@ window.createNewCompetitionCloud=async(data,expectedCompetitionId)=>{if(auth.cur
       }
 
       window.adminHistoryAccess=true;
+      if(window.getDashboardPage?.()==='pengaturan')window.renderDashboard?.();
 
       if(stopScoreHistory)stopScoreHistory();
 
@@ -2070,6 +2216,7 @@ window.createNewCompetitionCloud=async(data,expectedCompetitionId)=>{if(auth.cur
 
     }else{
       window.adminHistoryAccess=false;
+      if(window.getDashboardPage?.()==='pengaturan')window.renderDashboard?.();
       if(stopScoreHistory){
         stopScoreHistory();
         stopScoreHistory=null;
@@ -2080,6 +2227,7 @@ window.createNewCompetitionCloud=async(data,expectedCompetitionId)=>{if(auth.cur
     document.getElementById('authstatus').textContent='Belum login';
 
     window.adminHistoryAccess=false;
+    if(window.getDashboardPage?.()==='pengaturan')window.renderDashboard?.();
 
     if(stopScoreHistory){
       stopScoreHistory();
