@@ -623,12 +623,25 @@ let inter=[];for(let r=1;r<=17;r++){inter.push(...matches.filter(m=>m.cat==='A'&
 inter.forEach(match=>{match.stage='round-robin';match.bestOf=DEFAULT_TOURNAMENT_SETTINGS.bestOf});
 autoScheduleMatches(inter,DEFAULT_SCHEDULE_SETTINGS);return {players,matches:inter,scheduleSettings:{...DEFAULT_SCHEDULE_SETTINGS,perCategory:{...DEFAULT_SCHEDULE_SETTINGS.perCategory}},tournamentSettings:{...DEFAULT_TOURNAMENT_SETTINGS,groups:{},bracketSlots:{},bracketDrawFinalized:{}},created:new Date().toISOString(),competitionId:'liga678-initial',tvBlocked:false,competitionTitle:'LIGA 678 · TABLE TENNIS LEAGUE 2026 / 2027'}}
 function load(){try{let x=JSON.parse(localStorage.getItem(STORAGE));state=x&&x.players&&x.matches?x:makeState()}catch(e){state=makeState()}if(!state.scheduleSettings)state.scheduleSettings={...DEFAULT_SCHEDULE_SETTINGS,perCategory:{...DEFAULT_SCHEDULE_SETTINGS.perCategory}};if(!state.tournamentSettings)state.tournamentSettings={...DEFAULT_TOURNAMENT_SETTINGS,groups:{},bracketSlots:{},bracketDrawFinalized:{}};if(!state.competitionId)state.competitionId='liga678-initial';if(typeof state.tvBlocked==='undefined')state.tvBlocked=false;if(!state.competitionTitle)state.competitionTitle='LIGA 678 · TABLE TENNIS LEAGUE 2026 / 2027';migrateLegacyBracketDraw(state.tournamentSettings,state.matches);resolveTournamentBrackets(state);save()}
+function persistLocalState(){
+  const cachedState=JSON.parse(JSON.stringify(state));
+  const stripEvidenceImages=value=>{
+    if(Array.isArray(value)){value.forEach(stripEvidenceImages);return}
+    if(!value||typeof value!=='object')return;
+    if(value.evidence&&typeof value.evidence==='object'){
+      for(const evidence of Object.values(value.evidence))if(evidence&&typeof evidence==='object')delete evidence.imageData;
+    }
+    Object.values(value).forEach(stripEvidenceImages);
+  };
+  stripEvidenceImages(cachedState);
+  localStorage.setItem(STORAGE,JSON.stringify(cachedState));
+}
 function save(cloud=true){
   resolveTournamentBrackets(state);
-  localStorage.setItem(STORAGE,JSON.stringify(state));
+  persistLocalState();
   if(cloud && window.cloudSave) window.cloudSave(state);
 }
-function cloudApply(x){const fallback=state&&Array.isArray(state.players)&&Array.isArray(state.matches)?state:makeState(),remote=x&&typeof x==='object'?x:{};state={...fallback,...remote,players:Array.isArray(remote.players)?remote.players:fallback.players,matches:Array.isArray(remote.matches)?remote.matches:fallback.matches};if(!state.scheduleSettings)state.scheduleSettings={...DEFAULT_SCHEDULE_SETTINGS,perCategory:{...DEFAULT_SCHEDULE_SETTINGS.perCategory}};if(!state.tournamentSettings)state.tournamentSettings={...DEFAULT_TOURNAMENT_SETTINGS,groups:{},bracketSlots:{},bracketDrawFinalized:{}};if(!state.competitionId)state.competitionId='liga678-initial';if(typeof state.tvBlocked==='undefined')state.tvBlocked=false;if(!state.competitionTitle)state.competitionTitle='LIGA 678 · TABLE TENNIS LEAGUE 2026 / 2027';migrateLegacyBracketDraw(state.tournamentSettings,state.matches);resolveTournamentBrackets(state);localStorage.setItem(STORAGE,JSON.stringify(state));applyCompetitionTitle();if(isTVMode())renderTVPublic();else render()}
+function cloudApply(x){const fallback=state&&Array.isArray(state.players)&&Array.isArray(state.matches)?state:makeState(),remote=x&&typeof x==='object'?x:{};state={...fallback,...remote,players:Array.isArray(remote.players)?remote.players:fallback.players,matches:Array.isArray(remote.matches)?remote.matches:fallback.matches};if(!state.scheduleSettings)state.scheduleSettings={...DEFAULT_SCHEDULE_SETTINGS,perCategory:{...DEFAULT_SCHEDULE_SETTINGS.perCategory}};if(!state.tournamentSettings)state.tournamentSettings={...DEFAULT_TOURNAMENT_SETTINGS,groups:{},bracketSlots:{},bracketDrawFinalized:{}};if(!state.competitionId)state.competitionId='liga678-initial';if(typeof state.tvBlocked==='undefined')state.tvBlocked=false;if(!state.competitionTitle)state.competitionTitle='LIGA 678 · TABLE TENNIS LEAGUE 2026 / 2027';migrateLegacyBracketDraw(state.tournamentSettings,state.matches);resolveTournamentBrackets(state);persistLocalState();applyCompetitionTitle();if(isTVMode())renderTVPublic();else render()}
 function player(id){return state.players.find(p=>p.id===id)||{name:id}}
 function matchBestOf(match){const bestOf=Number(match?.bestOf)||currentTournamentSettings().bestOf;return [3,5,7].includes(bestOf)?bestOf:5}
 function outcome(m){if(!m?.p1||!m?.p2)return null;let a=0,b=0;for(let s of m.sets||[]){if(s.a>s.b)a++;else if(s.b>s.a)b++}const target=Math.ceil(matchBestOf(m)/2);return a>=target?{winner:m.p1,wa:a,wb:b}:b>=target?{winner:m.p2,wa:a,wb:b}:null}
@@ -718,12 +731,12 @@ async function saveCompetitionTitle(){
  if(!window.adminHistoryAccess){alert('Silakan login menggunakan akun Admin untuk mengubah judul kompetisi.');return}
  const old=state.competitionTitle;state.competitionTitle=value;
  try{
-   localStorage.setItem(STORAGE,JSON.stringify(state));
+   persistLocalState();
    if(!window.cloudSave)throw new Error('Koneksi penyimpanan Firebase belum siap.');
    await window.cloudSave(state);
    if(document.getElementById('cloudstatus')?.textContent?.startsWith('Gagal'))throw new Error(document.getElementById('cloudstatus').textContent);
    applyCompetitionTitle();render();alert('Judul kompetisi berhasil diperbarui dan disinkronkan.');
- }catch(e){state.competitionTitle=old;localStorage.setItem(STORAGE,JSON.stringify(state));alert('Judul gagal disimpan: '+e.message);render()}
+ }catch(e){state.competitionTitle=old;persistLocalState();alert('Judul gagal disimpan: '+e.message);render()}
 }
 
 async function saveScheduleSettings(){
@@ -746,7 +759,7 @@ async function saveScheduleSettings(){
   state.scheduleSettings={durationMinutes,matchesPerDay,perCategory:{A:categoryA,B:categoryB},order,startTime,endTime};
   rebuildSchedule(true);
   try{
-    localStorage.setItem(STORAGE,JSON.stringify(state));
+    persistLocalState();
     if(!window.cloudSave)throw new Error('Koneksi Firebase belum siap.');
     await window.cloudSave(state);
     const cloudStatus=document.getElementById('cloudstatus')?.textContent||'';
@@ -757,7 +770,7 @@ async function saveScheduleSettings(){
   }catch(error){
     state.scheduleSettings=previousSettings;
     state.matches=previousMatches;
-    localStorage.setItem(STORAGE,JSON.stringify(state));
+    persistLocalState();
     render();
     alert('Pengaturan jadwal gagal disimpan: '+error.message);
   }
@@ -786,7 +799,7 @@ async function createNewCompetition(){
   state.matches=autoScheduleMatches(state.matches,currentScheduleSettings());
   resolveTournamentBrackets(state);
   try{
-    localStorage.setItem(STORAGE,JSON.stringify(state));
+    persistLocalState();
     if(!window.createNewCompetitionCloud)throw new Error('Fungsi Firebase kompetisi baru belum siap.');
     await window.createNewCompetitionCloud(state);
     window.scoreHistoryData={};
@@ -794,7 +807,7 @@ async function createNewCompetition(){
     alert('Kompetisi baru berhasil dibuat. Kompetisi sebelumnya tersimpan di arsip lokal backup state.');
   }catch(error){
     state=previousState;
-    localStorage.setItem(STORAGE,JSON.stringify(state));
+    persistLocalState();
     render();
     alert('Kompetisi baru gagal dibuat: '+error.message);
   }
@@ -962,7 +975,7 @@ async function factoryReset(){
     );
 
     state = defaultState;
-    localStorage.setItem(STORAGE, JSON.stringify(state));
+    persistLocalState();
 
     wallCfg = defaultWallpaper;
     localStorage.setItem(
