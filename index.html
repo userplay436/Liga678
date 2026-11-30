@@ -262,8 +262,26 @@ table{min-width:620px}#tv{padding:12px}#tv .tvhead{align-items:flex-start;gap:8p
 <script>
 const STORAGE='liga678-v1';
 const cats={A:18,B:12};let state,localStateCacheUnavailable=false;
+const DEFAULT_CATEGORIES=[{id:'A',title:'Kategori A'},{id:'B',title:'Kategori B'}];
+const MAX_CATEGORIES=8;
 const DEFAULT_SCHEDULE_SETTINGS={durationMinutes:18,matchesPerDay:13,perCategory:{A:9,B:4},order:'alternating',startTime:'20:00',endTime:'00:00'};
 const DEFAULT_TOURNAMENT_SETTINGS={format:'round-robin',bestOf:5,groupSize:4,qualifiersPerGroup:2,groups:{},bracketSlots:{},bracketDrawFinalized:{}};
+function categoryDefinitions(source=state){
+  const saved=Array.isArray(source?.categories)?source.categories.filter(category=>category&&typeof category.id==='string'&&category.id):[];
+  const ids=saved.map(category=>category.id);
+  const additional=[...new Set([...(source?.players||[]).map(player=>player?.cat),...Object.keys(source?.tournamentSettings?.groups||{}),...Object.keys(source?.tournamentSettings?.bracketSlots||{})])].filter(id=>typeof id==='string'&&id&&!ids.includes(id));
+  const definitions=saved.map(category=>({id:category.id,title:String(category.title||`Kategori ${category.id}`)}));
+  for(const id of additional)definitions.push({id,title:`Kategori ${id}`});
+  if(!definitions.length)return DEFAULT_CATEGORIES.map(category=>({...category}));
+  return definitions.slice(0,MAX_CATEGORIES);
+}
+function categoryIds(source=state){return categoryDefinitions(source).map(category=>category.id)}
+function categoryTitle(id,source=state){return categoryDefinitions(source).find(category=>category.id===id)?.title||`Kategori ${id}`}
+function categoryIdsForCount(count){return Array.from({length:Math.max(1,Math.min(MAX_CATEGORIES,count))},(_,index)=>String.fromCharCode(65+index))}
+function distributeDailyQuota(total,ids){
+  const base=Math.floor(total/Math.max(1,ids.length)),extra=total%Math.max(1,ids.length);
+  return Object.fromEntries(ids.map((id,index)=>[id,base+(index<extra?1:0)]));
+}
 function localDateISO(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
 function formatDateWithDay(value){if(!value||value==='Belum dijadwalkan')return value||'—';const parts=/^(\d{4})-(\d{2})-(\d{2})$/.exec(value);if(!parts)return value;const date=new Date(Number(parts[1]),Number(parts[2])-1,Number(parts[3]));if(date.getFullYear()!==Number(parts[1])||date.getMonth()!==Number(parts[2])-1||date.getDate()!==Number(parts[3]))return value;return `${date.toLocaleDateString('id-ID',{weekday:'long'})}, ${date.toLocaleDateString('id-ID',{day:'numeric',month:'long',year:'numeric'})}`}
 function formatDateTimeWithDay(value){return new Date(value).toLocaleString('id-ID',{weekday:'long',day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'})}
@@ -376,9 +394,10 @@ function knockoutMatches(category,entries,roundBase,settings){
   }
   return matches;
 }
-function migrateLegacyBracketDraw(settings,matches){
+function migrateLegacyBracketDraw(settings,matches,categories){
   settings.bracketSlots=settings.bracketSlots||{};
-  for(const category of ['A','B']){
+  const categoryList=categories?.length?categories:[...new Set(matches.map(match=>match.cat))];
+  for(const category of categoryList){
     if(Array.isArray(settings.bracketSlots[category])&&settings.bracketSlots[category].length)continue;
     const categoryMatches=matches.filter(match=>match.cat===category&&match.stage==='knockout');
     const entries=new Map();
@@ -472,7 +491,7 @@ function resolveTournamentBrackets(tournament){
   settings.bracketSlots=settings.bracketSlots||{};
   settings.bracketDrawFinalized=settings.bracketDrawFinalized||{};
   if(settings.format==='groups-knockout'){
-    for(const category of ['A','B']){
+    for(const category of categoryIds(tournament)){
       if(settings.bracketDrawFinalized[category])continue;
       const groupNames=Object.keys(settings.groups?.[category]||{});
       const groupMatches=tournament.matches.filter(match=>match.cat===category&&match.stage==='group');
@@ -539,12 +558,12 @@ function resolveTournamentBrackets(tournament){
   }
   return changed;
 }
-function buildTournamentMatches(players,settings){
+function buildTournamentMatches(players,settings,categories=[...new Set(players.map(player=>player.cat))]){
   const matches=[];
   settings.groups=settings.groups||{};
   settings.bracketSlots=settings.bracketSlots||{};
   settings.bracketDrawFinalized=settings.bracketDrawFinalized||{};
-  for(const category of ['A','B']){
+  for(const category of categories){
     const categoryPlayers=players.filter(player=>player.cat===category);
     if(settings.format==='round-robin'){
       matches.push(...roundRobinMatches(categoryPlayers,category,settings));
@@ -584,10 +603,21 @@ function buildTournamentMatches(players,settings){
   }
   return matches;
 }
-function currentScheduleSettings(){const saved=state?.scheduleSettings||{};return {durationMinutes:Number(saved.durationMinutes)||DEFAULT_SCHEDULE_SETTINGS.durationMinutes,matchesPerDay:Number(saved.matchesPerDay)||DEFAULT_SCHEDULE_SETTINGS.matchesPerDay,perCategory:{A:Number.isInteger(Number(saved.perCategory?.A))?Number(saved.perCategory.A):DEFAULT_SCHEDULE_SETTINGS.perCategory.A,B:Number.isInteger(Number(saved.perCategory?.B))?Number(saved.perCategory.B):DEFAULT_SCHEDULE_SETTINGS.perCategory.B},order:['alternating','A-first','B-first'].includes(saved.order)?saved.order:DEFAULT_SCHEDULE_SETTINGS.order,startTime:/^([01]\d|2[0-3]):[0-5]\d$/.test(saved.startTime||'')?saved.startTime:DEFAULT_SCHEDULE_SETTINGS.startTime,endTime:/^([01]\d|2[0-3]):[0-5]\d$/.test(saved.endTime||'')?saved.endTime:DEFAULT_SCHEDULE_SETTINGS.endTime}}
+function currentScheduleSettings(){
+  const saved=state?.scheduleSettings||{},ids=categoryIds(),matchesPerDay=Number(saved.matchesPerDay)||DEFAULT_SCHEDULE_SETTINGS.matchesPerDay;
+  const hasAll=ids.every(id=>Number.isInteger(Number(saved.perCategory?.[id])));
+  let perCategory=hasAll
+    ?Object.fromEntries(ids.map(id=>[id,Number(saved.perCategory[id])]))
+    :ids.length===2&&ids[0]==='A'&&ids[1]==='B'
+      ?{A:Number.isInteger(Number(saved.perCategory?.A))?Number(saved.perCategory.A):DEFAULT_SCHEDULE_SETTINGS.perCategory.A,B:Number.isInteger(Number(saved.perCategory?.B))?Number(saved.perCategory.B):DEFAULT_SCHEDULE_SETTINGS.perCategory.B}
+      :distributeDailyQuota(matchesPerDay,ids);
+  if(Object.values(perCategory).reduce((total,quota)=>total+quota,0)!==matchesPerDay)perCategory=distributeDailyQuota(matchesPerDay,ids);
+  return {durationMinutes:Number(saved.durationMinutes)||DEFAULT_SCHEDULE_SETTINGS.durationMinutes,matchesPerDay,perCategory,order:['alternating','A-first','B-first','category-order'].includes(saved.order)?saved.order:DEFAULT_SCHEDULE_SETTINGS.order,startTime:/^([01]\d|2[0-3]):[0-5]\d$/.test(saved.startTime||'')?saved.startTime:DEFAULT_SCHEDULE_SETTINGS.startTime,endTime:/^([01]\d|2[0-3]):[0-5]\d$/.test(saved.endTime||'')?saved.endTime:DEFAULT_SCHEDULE_SETTINGS.endTime};
+}
 function currentTournamentSettings(){const saved=state?.tournamentSettings||{};return {format:['round-robin','single-elimination','groups-knockout'].includes(saved.format)?saved.format:DEFAULT_TOURNAMENT_SETTINGS.format,bestOf:[3,5,7].includes(Number(saved.bestOf))?Number(saved.bestOf):DEFAULT_TOURNAMENT_SETTINGS.bestOf,groupSize:Math.max(2,Math.min(8,Number(saved.groupSize)||DEFAULT_TOURNAMENT_SETTINGS.groupSize)),qualifiersPerGroup:Math.max(1,Math.min(7,Number(saved.qualifiersPerGroup)||DEFAULT_TOURNAMENT_SETTINGS.qualifiersPerGroup)),groups:saved.groups||{},bracketSlots:saved.bracketSlots||{},bracketDrawFinalized:saved.bracketDrawFinalized||{}}}
 function autoScheduleMatches(matches,settings=DEFAULT_SCHEDULE_SETTINGS,idSeed=0){
-  const queues={A:matches.filter(match=>match.cat==='A'),B:matches.filter(match=>match.cat==='B')};
+  const categories=[...new Set([...Object.keys(settings.perCategory||{}),...matches.map(match=>match.cat)])];
+  const queues=Object.fromEntries(categories.map(category=>[category,matches.filter(match=>match.cat===category)]));
   let nextId=Math.max(idSeed,...matches.map(match=>Number(String(match.id||'').replace(/\D/g,''))||0));
   for(const match of matches){if(!match.id){nextId++;match.id='M'+String(nextId).padStart(3,'0')}}
   const dates=[];
@@ -595,18 +625,23 @@ function autoScheduleMatches(matches,settings=DEFAULT_SCHEDULE_SETTINGS,idSeed=0
   const windowStart=clockMinutes(settings.startTime),windowMinutes=scheduleWindowMinutes(settings.startTime,settings.endTime);
   const dailyLimit=Math.min(settings.matchesPerDay,Math.floor(windowMinutes/settings.durationMinutes));
   for(const date of dates){
-    const daily={A:[],B:[]};
-    for(const category of ['A','B'])for(let i=0;i<settings.perCategory[category]&&queues[category].length&&daily.A.length+daily.B.length<dailyLimit;i++)daily[category].push(queues[category].shift());
-    while(daily.A.length+daily.B.length<dailyLimit&&(queues.A.length||queues.B.length)){
-      const category=!queues.A.length?'B':!queues.B.length?'A':daily.A.length<settings.perCategory.A?'A':'B';
+    const daily=Object.fromEntries(categories.map(category=>[category,[]]));
+    for(const category of categories)for(let i=0;i<(settings.perCategory?.[category]||0)&&queues[category].length&&Object.values(daily).reduce((total,list)=>total+list.length,0)<dailyLimit;i++)daily[category].push(queues[category].shift());
+    while(Object.values(daily).reduce((total,list)=>total+list.length,0)<dailyLimit&&categories.some(category=>queues[category].length)){
+      const available=categories.filter(category=>queues[category].length);
+      const underQuota=available.find(category=>daily[category].length<(settings.perCategory?.[category]||0));
+      const category=underQuota||available.sort((a,b)=>daily[a].length-daily[b].length||categories.indexOf(a)-categories.indexOf(b))[0];
       daily[category].push(queues[category].shift());
     }
     let todays=[];
-    if(settings.order==='A-first')todays=[...daily.A,...daily.B];
-    else if(settings.order==='B-first')todays=[...daily.B,...daily.A];
-    else for(let i=0;i<Math.max(daily.A.length,daily.B.length);i++){
-      if(daily.A[i])todays.push(daily.A[i]);
-      if(daily.B[i])todays.push(daily.B[i]);
+    if(['A-first','B-first','category-order'].includes(settings.order)){
+      const first=settings.order==='A-first'?'A':settings.order==='B-first'?'B':categories[0];
+      const ordered=[first,...categories.filter(category=>category!==first)];
+      todays=ordered.flatMap(category=>daily[category]||[]);
+    }else{
+      for(let index=0;index<Math.max(0,...categories.map(category=>daily[category].length));index++){
+        for(const category of categories)if(daily[category][index])todays.push(daily[category][index]);
+      }
     }
     todays.forEach((match,index)=>{
       const start=windowStart+index*settings.durationMinutes;
@@ -616,15 +651,15 @@ function autoScheduleMatches(matches,settings=DEFAULT_SCHEDULE_SETTINGS,idSeed=0
       match.end=String(Math.floor(end/60)%24).padStart(2,'0')+':'+String(end%60).padStart(2,'0');
     });
   }
-  for(const match of [...queues.A,...queues.B]){match.date='Belum dijadwalkan';match.start='';match.end=''}
+  for(const match of categories.flatMap(category=>queues[category])){match.date='Belum dijadwalkan';match.start='';match.end=''}
   return matches;
 }
 function makeState(){let players=[];for(let c in cats)for(let i=1;i<=cats[c];i++)players.push({id:c+i.toString().padStart(2,'0'),cat:c,name:`Peserta ${c}${i.toString().padStart(2,'0')}`});
-let matches=[];for(let c in cats){rr(players.filter(p=>p.cat===c).map(p=>p.id)).forEach((pairs,r)=>pairs.forEach(pair=>matches.push({cat:c,round:r+1,p1:pair[0],p2:pair[1],sets:[],status:'scheduled',id:''})));}
-let inter=[];for(let r=1;r<=17;r++){inter.push(...matches.filter(m=>m.cat==='A'&&m.round===r));if(r<=11)inter.push(...matches.filter(m=>m.cat==='B'&&m.round===r))}
+const categories=Object.keys(cats);let matches=[];for(let c in cats){rr(players.filter(p=>p.cat===c).map(p=>p.id)).forEach((pairs,r)=>pairs.forEach(pair=>matches.push({cat:c,round:r+1,p1:pair[0],p2:pair[1],sets:[],status:'scheduled',id:''})));}
+let inter=[];for(let r=1;r<=Math.max(...matches.map(match=>match.round));r++)for(const category of categories)inter.push(...matches.filter(match=>match.cat===category&&match.round===r));
 inter.forEach(match=>{match.stage='round-robin';match.bestOf=DEFAULT_TOURNAMENT_SETTINGS.bestOf});
-autoScheduleMatches(inter,DEFAULT_SCHEDULE_SETTINGS);return {players,matches:inter,scheduleSettings:{...DEFAULT_SCHEDULE_SETTINGS,perCategory:{...DEFAULT_SCHEDULE_SETTINGS.perCategory}},tournamentSettings:{...DEFAULT_TOURNAMENT_SETTINGS,groups:{},bracketSlots:{},bracketDrawFinalized:{}},created:new Date().toISOString(),competitionId:'liga678-initial',tvBlocked:false,competitionTitle:'LIGA 678 · TABLE TENNIS LEAGUE 2026 / 2027'}}
-function load(){try{let x=JSON.parse(localStorage.getItem(STORAGE));state=x&&x.players&&x.matches?x:makeState()}catch(e){state=makeState()}if(!state.scheduleSettings)state.scheduleSettings={...DEFAULT_SCHEDULE_SETTINGS,perCategory:{...DEFAULT_SCHEDULE_SETTINGS.perCategory}};if(!state.tournamentSettings)state.tournamentSettings={...DEFAULT_TOURNAMENT_SETTINGS,groups:{},bracketSlots:{},bracketDrawFinalized:{}};if(!state.competitionId)state.competitionId='liga678-initial';if(typeof state.tvBlocked==='undefined')state.tvBlocked=false;if(!state.competitionTitle)state.competitionTitle='LIGA 678 · TABLE TENNIS LEAGUE 2026 / 2027';migrateLegacyBracketDraw(state.tournamentSettings,state.matches);resolveTournamentBrackets(state);save()}
+autoScheduleMatches(inter,DEFAULT_SCHEDULE_SETTINGS);return {players,matches:inter,categories:DEFAULT_CATEGORIES.map(category=>({...category})),scheduleSettings:{...DEFAULT_SCHEDULE_SETTINGS,perCategory:{...DEFAULT_SCHEDULE_SETTINGS.perCategory}},tournamentSettings:{...DEFAULT_TOURNAMENT_SETTINGS,groups:{},bracketSlots:{},bracketDrawFinalized:{}},created:new Date().toISOString(),competitionId:'liga678-initial',tvBlocked:false,competitionTitle:'LIGA 678 · TABLE TENNIS LEAGUE 2026 / 2027'}}
+function load(){try{let x=JSON.parse(localStorage.getItem(STORAGE));state=x&&x.players&&x.matches?x:makeState()}catch(e){state=makeState()}if(!state.scheduleSettings)state.scheduleSettings={...DEFAULT_SCHEDULE_SETTINGS,perCategory:{...DEFAULT_SCHEDULE_SETTINGS.perCategory}};if(!state.tournamentSettings)state.tournamentSettings={...DEFAULT_TOURNAMENT_SETTINGS,groups:{},bracketSlots:{},bracketDrawFinalized:{}};if(!state.competitionId)state.competitionId='liga678-initial';if(typeof state.tvBlocked==='undefined')state.tvBlocked=false;if(!state.competitionTitle)state.competitionTitle='LIGA 678 · TABLE TENNIS LEAGUE 2026 / 2027';migrateLegacyBracketDraw(state.tournamentSettings,state.matches,categoryIds());resolveTournamentBrackets(state);save()}
 function persistLocalState(){
   const cachedState=JSON.parse(JSON.stringify(state));
   // Archived competitions remain in Firebase; exclude nested copies from the browser cache.
@@ -658,7 +693,7 @@ function save(cloud=true){
   persistLocalState();
   if(cloud && window.cloudSave) window.cloudSave(state);
 }
-function cloudApply(x){const fallback=state&&Array.isArray(state.players)&&Array.isArray(state.matches)?state:makeState(),remote=x&&typeof x==='object'?x:{};state={...fallback,...remote,players:Array.isArray(remote.players)?remote.players:fallback.players,matches:Array.isArray(remote.matches)?remote.matches:fallback.matches};if(!state.scheduleSettings)state.scheduleSettings={...DEFAULT_SCHEDULE_SETTINGS,perCategory:{...DEFAULT_SCHEDULE_SETTINGS.perCategory}};if(!state.tournamentSettings)state.tournamentSettings={...DEFAULT_TOURNAMENT_SETTINGS,groups:{},bracketSlots:{},bracketDrawFinalized:{}};if(!state.competitionId)state.competitionId='liga678-initial';if(typeof state.tvBlocked==='undefined')state.tvBlocked=false;if(!state.competitionTitle)state.competitionTitle='LIGA 678 · TABLE TENNIS LEAGUE 2026 / 2027';migrateLegacyBracketDraw(state.tournamentSettings,state.matches);resolveTournamentBrackets(state);persistLocalState();applyCompetitionTitle();if(isTVMode())renderTVPublic();else render()}
+function cloudApply(x){const fallback=state&&Array.isArray(state.players)&&Array.isArray(state.matches)?state:makeState(),remote=x&&typeof x==='object'?x:{};state={...fallback,...remote,players:Array.isArray(remote.players)?remote.players:fallback.players,matches:Array.isArray(remote.matches)?remote.matches:fallback.matches};if(!state.scheduleSettings)state.scheduleSettings={...DEFAULT_SCHEDULE_SETTINGS,perCategory:{...DEFAULT_SCHEDULE_SETTINGS.perCategory}};if(!state.tournamentSettings)state.tournamentSettings={...DEFAULT_TOURNAMENT_SETTINGS,groups:{},bracketSlots:{},bracketDrawFinalized:{}};if(!state.competitionId)state.competitionId='liga678-initial';if(typeof state.tvBlocked==='undefined')state.tvBlocked=false;if(!state.competitionTitle)state.competitionTitle='LIGA 678 · TABLE TENNIS LEAGUE 2026 / 2027';migrateLegacyBracketDraw(state.tournamentSettings,state.matches,categoryIds());resolveTournamentBrackets(state);persistLocalState();applyCompetitionTitle();if(isTVMode())renderTVPublic();else render()}
 function player(id){return state.players.find(p=>p.id===id)||{name:id}}
 function matchBestOf(match){const bestOf=Number(match?.bestOf)||currentTournamentSettings().bestOf;return [3,5,7].includes(bestOf)?bestOf:5}
 function outcome(m){if(!m?.p1||!m?.p2)return null;let a=0,b=0;for(let s of m.sets||[]){if(s.a>s.b)a++;else if(s.b>s.a)b++}const target=Math.ceil(matchBestOf(m)/2);return a>=target?{winner:m.p1,wa:a,wb:b}:b>=target?{winner:m.p2,wa:a,wb:b}:null}
@@ -732,6 +767,8 @@ function closeEvidencePhoto(){const viewer=document.getElementById('evidenceView
 let current='dashboard';
 let tvView='standings',tvCategory='all';
 function competitionTitle(){return String(state?.competitionTitle||'LIGA 678 · TABLE TENNIS LEAGUE 2026 / 2027')}
+function cleanCategoryTitle(title){return String(title??'').normalize('NFKC').trim().replace(/\s+/g,' ')}
+function normalizeCategoryTitle(title){return cleanCategoryTitle(title).toLocaleLowerCase('id-ID')}
 function applyCompetitionTitle(){
  const title=competitionTitle();
  const brand=document.querySelector('header .brand');if(brand)brand.textContent=title;
@@ -756,24 +793,46 @@ async function saveCompetitionTitle(){
  }catch(e){state.competitionTitle=old;persistLocalState();alert('Judul gagal disimpan: '+e.message);render()}
 }
 
+async function saveCategoryTitles(){
+  if(!window.adminHistoryAccess){alert('Silakan login menggunakan akun Admin untuk mengubah judul kategori.');return}
+  const categories=categoryDefinitions().map(category=>({...category,title:cleanCategoryTitle(document.getElementById(`categoryTitle_${category.id}`)?.value)}));
+  if(categories.some(category=>!category.title||category.title.length>50)){alert('Judul setiap kategori wajib diisi dan maksimal 50 karakter.');return}
+  const normalized=categories.map(category=>normalizeCategoryTitle(category.title));
+  if(new Set(normalized).size!==normalized.length){alert('Judul kategori harus berbeda satu sama lain.');return}
+  const previous=state.categories;
+  state.categories=categories;
+  try{
+    persistLocalState();
+    if(!window.cloudSave)throw new Error('Koneksi penyimpanan Firebase belum siap.');
+    await window.cloudSave(state);
+    const status=document.getElementById('cloudstatus')?.textContent||'';
+    if(status.startsWith('Gagal'))throw new Error(status);
+    render();alert('Judul kategori berhasil diperbarui dan disinkronkan.');
+  }catch(error){
+    state.categories=previous;
+    persistLocalState();
+    render();alert('Judul kategori gagal disimpan: '+error.message);
+  }
+}
+
 async function saveScheduleSettings(){
   if(!window.adminHistoryAccess){alert('Silakan login menggunakan akun Admin untuk mengatur jadwal.');return}
   const durationMinutes=Number(document.getElementById('scheduleDuration').value);
   const matchesPerDay=Number(document.getElementById('scheduleDailyTotal').value);
-  const categoryA=Number(document.getElementById('scheduleDailyA').value);
-  const categoryB=Number(document.getElementById('scheduleDailyB').value);
+  const perCategory=Object.fromEntries(categoryIds().map(category=>[category,Number(document.getElementById(`scheduleDaily_${category}`)?.value)]));
   const order=document.getElementById('scheduleOrder').value;
   const startTime=document.getElementById('scheduleStartTime').value;
   const endTime=document.getElementById('scheduleEndTime').value;
-  if(![durationMinutes,matchesPerDay,categoryA,categoryB].every(Number.isInteger)||durationMinutes<5||durationMinutes>240||matchesPerDay<1||matchesPerDay>30||categoryA<0||categoryB<0||categoryA>30||categoryB>30){alert('Periksa nilai jadwal. Durasi 5–240 menit dan kapasitas 0–30 pertandingan.');return}
-  if(categoryA+categoryB!==matchesPerDay){alert('Jumlah kategori A dan B harus sama dengan total pertandingan per hari.');return}
-  if(!['alternating','A-first','B-first'].includes(order)){alert('Pilih urutan kategori yang valid.');return}
+  const quotas=Object.values(perCategory);
+  if(![durationMinutes,matchesPerDay,...quotas].every(Number.isInteger)||durationMinutes<5||durationMinutes>240||matchesPerDay<1||matchesPerDay>30||quotas.some(quota=>quota<0||quota>30)){alert('Periksa nilai jadwal. Durasi 5–240 menit dan kapasitas kategori 0–30 pertandingan.');return}
+  if(quotas.reduce((total,quota)=>total+quota,0)!==matchesPerDay){alert('Jumlah kuota seluruh kategori harus sama dengan total pertandingan per hari.');return}
+  if(!['alternating','A-first','B-first','category-order'].includes(order)){alert('Pilih urutan kategori yang valid.');return}
   if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(endTime)||startTime===endTime){alert('Pilih jam mulai dan selesai yang valid dan berbeda.');return}
   if(durationMinutes*matchesPerDay>scheduleWindowMinutes(startTime,endTime)){alert('Total durasi pertandingan melebihi rentang waktu yang dipilih.');return}
   if(!confirm('Jadwal otomatis akan diatur ulang. Skor pertandingan yang sudah ada tetap dipertahankan, tetapi tanggal dan jam akan mengikuti pengaturan baru. Lanjutkan?'))return;
   const previousSettings=state.scheduleSettings;
   const previousMatches=state.matches;
-  state.scheduleSettings={durationMinutes,matchesPerDay,perCategory:{A:categoryA,B:categoryB},order,startTime,endTime};
+  state.scheduleSettings={durationMinutes,matchesPerDay,perCategory,order,startTime,endTime};
   rebuildSchedule(true);
   try{
     persistLocalState();
@@ -794,32 +853,63 @@ async function saveScheduleSettings(){
 }
 
 function toggleGroupSettings(){const fields=document.getElementById('newTournamentGroupFields');if(fields)fields.classList.toggle('hidden',document.getElementById('newTournamentFormat').value!=='groups-knockout')}
+function newCategoryFieldsMarkup(count,values={}){
+  return categoryIdsForCount(count).map(id=>{
+    const existing=categoryDefinitions().find(category=>category.id===id);
+    const title=values[id]?.title??existing?.title??`Kategori ${id}`;
+    const participantCount=(values[id]?.count??state.players.filter(player=>player.cat===id).length)||2;
+    return `<label>Judul Kategori ${id}<input type="text" maxlength="50" data-new-category="${id}" data-category-field="title" value="${h(title)}"></label><label>Jumlah peserta kategori ${id}<input type="number" min="2" max="128" data-new-category="${id}" data-category-field="count" value="${participantCount}"></label>`;
+  }).join('');
+}
+function renderNewCategoryFields(){
+  const count=Number(document.getElementById('newCompetitionCategoryCount')?.value)||1;
+  const container=document.getElementById('newCategoryFields');
+  if(!container)return;
+  const values={};
+  for(const input of container.querySelectorAll('[data-new-category]')){
+    const id=input.dataset.newCategory;
+    values[id]=values[id]||{};
+    values[id][input.dataset.categoryField]=input.dataset.categoryField==='count'?Number(input.value):input.value;
+  }
+  container.innerHTML=newCategoryFieldsMarkup(count,values);
+}
 async function createNewCompetition(){
   if(!window.adminHistoryAccess){alert('Silakan login menggunakan akun Admin untuk membuat kompetisi baru.');return}
   const title=document.getElementById('newCompetitionTitle').value.trim();
   const format=document.getElementById('newTournamentFormat').value;
   const bestOf=Number(document.getElementById('newTournamentBestOf').value);
-  const countA=Number(document.getElementById('newCompetitionCountA').value);
-  const countB=Number(document.getElementById('newCompetitionCountB').value);
+  const categoryCount=Number(document.getElementById('newCompetitionCategoryCount').value);
+  const newCategories=categoryIdsForCount(categoryCount).map(id=>({
+    id,
+    title:cleanCategoryTitle(document.querySelector(`[data-new-category="${id}"][data-category-field="title"]`)?.value),
+    count:Number(document.querySelector(`[data-new-category="${id}"][data-category-field="count"]`)?.value)
+  }));
   const groupSize=Number(document.getElementById('newTournamentGroupSize').value);
   const qualifiersPerGroup=Number(document.getElementById('newTournamentQualifiers').value);
   if(title.length<3||title.length>100)return alert('Nama kompetisi harus 3–100 karakter.');
-  if(![countA,countB].every(Number.isInteger)||countA<2||countB<2||countA>128||countB>128)return alert('Jumlah peserta harus 2 sampai 128 per kategori.');
+  if(!Number.isInteger(categoryCount)||categoryCount<1||categoryCount>MAX_CATEGORIES)return alert(`Jumlah kategori harus 1 sampai ${MAX_CATEGORIES}.`);
+  if(newCategories.some(category=>!category.title||category.title.length>50||!Number.isInteger(category.count)||category.count<2||category.count>128))return alert('Judul wajib diisi (maksimal 50 karakter) dan jumlah peserta harus 2 sampai 128 per kategori.');
+  if(new Set(newCategories.map(category=>normalizeCategoryTitle(category.title))).size!==newCategories.length)return alert('Judul kategori harus berbeda satu sama lain.');
   if(!['round-robin','single-elimination','groups-knockout'].includes(format)||![3,5,7].includes(bestOf))return alert('Pilih format kompetisi dan Best of yang valid.');
   if(format==='groups-knockout'&&(!Number.isInteger(groupSize)||groupSize<2||groupSize>8||!Number.isInteger(qualifiersPerGroup)||qualifiersPerGroup<1||qualifiersPerGroup>=groupSize))return alert('Ukuran grup 2–8 peserta dan jumlah qualifier harus lebih kecil dari ukuran grup.');
-  const players=makeCompetitionPlayers(countA,countB);
+  const players=makeCompetitionPlayers(newCategories);
   const duplicate=findDuplicateParticipants(players);
-  if(duplicate)return alert(`Nama peserta duplikat di Kategori ${duplicate.first.cat}: “${duplicate.first.name}” dan “${duplicate.second.name}”. Perbaiki nama sebelum membuat kompetisi.`);
-  if(!confirm(`Kompetisi saat ini akan diarsipkan tanpa menghapus skor atau foto. Kompetisi baru “${title}” akan dibuat dengan ${format==='round-robin'?'LIGA / LEAGUE / ROUND ROBIN':format==='single-elimination'?'SISTEM GUGUR':'BABAK PENYISIHAN / POOL - GUGUR'} · Best of ${bestOf} · Peserta A ${countA} dan B ${countB}. Lanjutkan?`))return;
+  if(duplicate)return alert(`Nama peserta duplikat di ${newCategories.find(category=>category.id===duplicate.first.cat)?.title||`Kategori ${duplicate.first.cat}`}: “${duplicate.first.name}” dan “${duplicate.second.name}”. Perbaiki nama sebelum membuat kompetisi.`);
+  const categorySummary=newCategories.map(category=>`${category.title}: ${category.count} peserta`).join(', ');
+  if(!confirm(`Kompetisi saat ini akan diarsipkan tanpa menghapus skor atau foto. Kompetisi baru “${title}” akan dibuat dengan ${format==='round-robin'?'LIGA / LEAGUE / ROUND ROBIN':format==='single-elimination'?'SISTEM GUGUR':'BABAK PENYISIHAN / POOL - GUGUR'} · Best of ${bestOf} · ${categorySummary}. Lanjutkan?`))return;
   const previousState=state;
   const expectedCompetitionId=state.competitionId||'liga678-initial';
   const archiveId=`competition-${Date.now()}`;
   const archives={...(state.archives||{}),[archiveId]:makeFullCompetitionArchive(state,window.scoreHistoryData||{})};
   const tournamentSettings={format,bestOf,groupSize,qualifiersPerGroup,groups:{},bracketSlots:{},bracketDrawFinalized:{}};
-  const matches=buildTournamentMatches(players,tournamentSettings);
+  const ids=newCategories.map(category=>category.id);
+  const oldSchedule=currentScheduleSettings();
+  const sameCategories=JSON.stringify(categoryIds())===JSON.stringify(ids);
+  const scheduleSettings={...oldSchedule,perCategory:sameCategories?oldSchedule.perCategory:distributeDailyQuota(oldSchedule.matchesPerDay,ids)};
+  const matches=buildTournamentMatches(players,tournamentSettings,ids);
   const competitionId='C'+Date.now();
-  state={...state,competitionId,competitionTitle:title,players,matches,archives,tournamentSettings,created:new Date().toISOString(),tvBlocked:false};
-  state.matches=autoScheduleMatches(state.matches,currentScheduleSettings());
+  state={...state,competitionId,competitionTitle:title,categories:newCategories.map(({id,title})=>({id,title})),players,matches,archives,tournamentSettings,scheduleSettings,created:new Date().toISOString(),tvBlocked:false};
+  state.matches=autoScheduleMatches(state.matches,scheduleSettings);
   resolveTournamentBrackets(state);
   try{
     persistLocalState();
@@ -911,7 +1001,7 @@ async function loadCompetitionArchive(archiveId){
     tournamentSettings:archivedState.tournamentSettings||{...DEFAULT_TOURNAMENT_SETTINGS,groups:{},bracketSlots:{},bracketDrawFinalized:{}},
     archives
   };
-  migrateLegacyBracketDraw(restoredState.tournamentSettings,restoredState.matches);
+  migrateLegacyBracketDraw(restoredState.tournamentSettings,restoredState.matches,categoryIds(restoredState));
   resolveTournamentBrackets(restoredState);
   try{
     if(!window.cloudLoadArchivedCompetition)throw new Error('Fungsi pemuatan arsip Firebase belum siap.');
@@ -954,6 +1044,9 @@ document.addEventListener('click',event=>{
 });
 
 function settingsPage(){
+  const activeCategories=categoryDefinitions();
+  const scheduleSettings=currentScheduleSettings();
+  const activeCategoryCount=Math.max(1,Math.min(MAX_CATEGORIES,activeCategories.length));
   return `
     <div class="card">
       <h2>Pengaturan Judul Kompetisi</h2>
@@ -970,6 +1063,13 @@ function settingsPage(){
     </div>
 
     <div class="card">
+      <h2>Judul Kategori Kompetisi Aktif</h2>
+      <p class="muted">Judul disimpan bersama kompetisi ini dan arsip kompetisi tetap memakai judulnya sendiri.</p>
+      <div class="row">${activeCategories.map(category=>`<label>${h(category.id)} · Judul kategori<input id="categoryTitle_${h(category.id)}" type="text" maxlength="50" value="${h(category.title)}"></label>`).join('')}</div>
+      <button class="primary" style="margin-top:10px" onclick="saveCategoryTitles()">Simpan Judul Kategori</button>
+    </div>
+
+    <div class="card">
       <h2>Buat Kompetisi Baru</h2>
       <p class="muted">Kompetisi aktif beserta skor, foto bukti, dan riwayatnya akan diarsipkan sebelum kompetisi baru dimulai.</p>
       <div class="row">
@@ -978,9 +1078,9 @@ function settingsPage(){
         <label>Format skor <select id="newTournamentBestOf"><option value="3">Best of 3</option><option value="5" selected>Best of 5</option><option value="7">Best of 7</option></select></label>
       </div>
       <div class="row" style="margin-top:10px">
-        <label>Jumlah peserta Kategori A <input id="newCompetitionCountA" type="number" min="2" max="128" value="${state.players.filter(player=>player.cat==='A').length}"></label>
-        <label>Jumlah peserta Kategori B <input id="newCompetitionCountB" type="number" min="2" max="128" value="${state.players.filter(player=>player.cat==='B').length}"></label>
+        <label>Jumlah kategori <select id="newCompetitionCategoryCount" onchange="renderNewCategoryFields()">${Array.from({length:MAX_CATEGORIES},(_,index)=>index+1).map(count=>`<option value="${count}" ${count===activeCategoryCount?'selected':''}>${count}</option>`).join('')}</select></label>
       </div>
+      <div id="newCategoryFields" class="row" style="margin-top:10px">${newCategoryFieldsMarkup(activeCategoryCount)}</div>
       <div class="muted">Nama peserta yang sudah ada dipertahankan. Peserta tambahan dibuat dengan nama default; peserta yang dikurangi tetap tersimpan dalam arsip kompetisi aktif.</div>
       <div id="newTournamentGroupFields" class="row hidden" style="margin-top:10px">
         <label>Ukuran grup <input id="newTournamentGroupSize" type="number" min="2" max="8" value="4"></label>
@@ -999,10 +1099,9 @@ function settingsPage(){
         <label>Mulai pukul <input id="scheduleStartTime" type="time" required value="${currentScheduleSettings().startTime}"></label>
         <label>Selesai pukul <input id="scheduleEndTime" type="time" required value="${currentScheduleSettings().endTime}"></label>
         <label>Perkiraan durasi pertandingan (menit) <input id="scheduleDuration" type="number" min="5" max="240" value="${currentScheduleSettings().durationMinutes}"></label>
-        <label>Total pertandingan per hari <input id="scheduleDailyTotal" type="number" min="1" max="30" value="${currentScheduleSettings().matchesPerDay}"></label>
-        <label>Kategori A per hari <input id="scheduleDailyA" type="number" min="0" max="30" value="${currentScheduleSettings().perCategory.A}"></label>
-        <label>Kategori B per hari <input id="scheduleDailyB" type="number" min="0" max="30" value="${currentScheduleSettings().perCategory.B}"></label>
-        <label>Urutan pertandingan <select id="scheduleOrder"><option value="alternating" ${currentScheduleSettings().order==='alternating'?'selected':''}>Selang-seling A dan B</option><option value="A-first" ${currentScheduleSettings().order==='A-first'?'selected':''}>Kategori A lalu B</option><option value="B-first" ${currentScheduleSettings().order==='B-first'?'selected':''}>Kategori B lalu A</option></select></label>
+        <label>Total pertandingan per hari <input id="scheduleDailyTotal" type="number" min="1" max="30" value="${scheduleSettings.matchesPerDay}"></label>
+        ${activeCategories.map(category=>`<label>${h(category.title)} per hari <input id="scheduleDaily_${h(category.id)}" type="number" min="0" max="30" value="${scheduleSettings.perCategory[category.id]??0}"></label>`).join('')}
+        <label>Urutan pertandingan <select id="scheduleOrder"><option value="alternating" ${scheduleSettings.order==='alternating'?'selected':''}>Selang-seling semua kategori</option><option value="A-first" ${scheduleSettings.order==='A-first'?'selected':''}>${h(categoryTitle('A'))} terlebih dahulu</option>${activeCategories.some(category=>category.id==='B')?`<option value="B-first" ${scheduleSettings.order==='B-first'?'selected':''}>${h(categoryTitle('B'))} terlebih dahulu</option>`:''}<option value="category-order" ${scheduleSettings.order==='category-order'?'selected':''}>Sesuai urutan kategori</option></select></label>
       </div>
       <p class="muted">Jumlah pertandingan × durasi harus muat dalam rentang waktu. Jika satu kategori habis lebih dulu, slot kosong dapat diisi kategori lain.</p>
       <button class="primary" onclick="saveScheduleSettings()">Simpan &amp; Atur Ulang Jadwal</button>
@@ -1145,24 +1244,25 @@ function dashboard(){
     const list=state.matches.filter(m=>m.cat===c);
     const done=list.filter(m=>outcome(m)).length;
     const percent=Math.round(done/Math.max(1,list.length)*100);
-    return `<div class="progressline"><div class="row"><b>Kategori ${c}</b><span class="right">${done}/${list.length} pertandingan · ${percent}%</span></div><div class="progress"><span style="width:${percent}%"></span></div></div>`;
+    return `<div class="progressline"><div class="row"><b>${h(categoryTitle(c))}</b><span class="right">${done}/${list.length} pertandingan · ${percent}%</span></div><div class="progress"><span style="width:${percent}%"></span></div></div>`;
   };
-  const topA=standings('A')[0],topB=standings('B')[0];
+  const categories=categoryIds();
+  const categoryCards=categories.map(category=>`<div class="card"><div class="label">${h(categoryTitle(category)).toLocaleUpperCase('id-ID')}</div><div class="metric">${state.players.filter(player=>player.cat===category).length}</div></div>`).join('');
+  const leaderCards=categories.map(category=>{
+    const leader=standings(category)[0];
+    return `<div class="card"><div class="sectionhead"><h2>Pemimpin ${h(categoryTitle(category))}</h2><button onclick="page('klasemen')">Lihat klasemen</button></div>${leader?`<div class="leader"><div class="leader-rank">#1</div><div><b>${h(leader.name)}</b><div class="muted">${leader.points} poin · ${leader.wins} menang dari ${leader.played} main</div></div></div>`:'<div class="empty">Belum ada peserta</div>'}${miniStand(category)}</div>`;
+  }).join('');
   const totalPoints=state.matches.filter(m=>outcome(m)).reduce((n,m)=>n+(m.sets||[]).reduce((v,s)=>v+s.a+s.b,0),0);
   return `<div class="sectionhead"><h2>${h(competitionTitle())}</h2><span class="pill">${h(competitionSettingsSummary())}</span></div>
   <div class="grid">
-    <div class="card"><div class="label">PESERTA KATEGORI A</div><div class="metric">${state.players.filter(p=>p.cat==='A').length}</div></div>
-    <div class="card"><div class="label">PESERTA KATEGORI B</div><div class="metric">${state.players.filter(p=>p.cat==='B').length}</div></div>
+    ${categoryCards}
     <div class="card"><div class="label">TOTAL PERTANDINGAN</div><div class="metric">${total}</div></div>
     <div class="card"><div class="label">PERTANDINGAN SELESAI</div><div class="metric">${finished}</div><div class="muted">${pct}% dari seluruh pertandingan</div></div>
     <div class="card"><div class="label">BELUM SELESAI</div><div class="metric">${remaining}</div></div>
     <div class="card"><div class="label">TOTAL POIN SET TERCATAT</div><div class="metric">${totalPoints.toLocaleString('id-ID')}</div></div>
   </div>
-  <div class="card"><div class="sectionhead"><h2>Progres Kompetisi</h2><b>${pct}%</b></div><div class="progress"><span style="width:${pct}%"></span></div>${catSummary('A')}${catSummary('B')}</div>
-  <div class="grid">
-    <div class="card"><div class="sectionhead"><h2>Pemimpin Klasemen A</h2><button onclick="page('klasemen')">Lihat klasemen</button></div>${topA?`<div class="leader"><div class="leader-rank">#1</div><div><b>${h(topA.name)}</b><div class="muted">${topA.points} poin · ${topA.wins} menang dari ${topA.played} main</div></div></div>`:'<div class="empty">Belum ada peserta</div>'}${miniStand('A')}</div>
-    <div class="card"><div class="sectionhead"><h2>Pemimpin Klasemen B</h2><button onclick="page('klasemen')">Lihat klasemen</button></div>${topB?`<div class="leader"><div class="leader-rank">#1</div><div><b>${h(topB.name)}</b><div class="muted">${topB.points} poin · ${topB.wins} menang dari ${topB.played} main</div></div></div>`:'<div class="empty">Belum ada peserta</div>'}${miniStand('B')}</div>
-  </div>
+  <div class="card"><div class="sectionhead"><h2>Progres Kompetisi</h2><b>${pct}%</b></div><div class="progress"><span style="width:${pct}%"></span></div>${categories.map(catSummary).join('')}</div>
+  <div class="grid">${leaderCards}</div>
   ${live.length?`<div class="card"><div class="sectionhead"><h2>Pertandingan Berlangsung</h2><span class="pill live">${live.length} LIVE</span></div>${live.map(m=>matchLine(m)).join('')}</div>`:''}
   <div class="card"><div class="sectionhead"><h2>Jadwal Berikutnya</h2><button onclick="page('jadwal')">Semua jadwal</button></div>${next.map(m=>matchLine(m)).join('')||'<div class="empty">Tidak ada jadwal tersisa yang sudah ditentukan tanggalnya.</div>'}</div>`;
 }
@@ -1188,12 +1288,13 @@ function findDuplicateParticipants(players){
   return null;
 }
 function duplicateParticipantMessage(duplicate){
-  return `Nama “${duplicate.first.name}” sudah digunakan oleh peserta ${duplicate.first.id} di Kategori ${duplicate.first.cat}.`;
+  return `Nama “${duplicate.first.name}” sudah digunakan oleh peserta ${duplicate.first.id} di ${categoryTitle(duplicate.first.cat)}.`;
 }
 function participantPage(){
   const duplicate=findDuplicateParticipants(state.players);
   const warning=duplicate?`<div class="card" style="border-color:var(--red)"><b>Nama peserta duplikat ditemukan</b><div class="muted">${h(duplicateParticipantMessage(duplicate))} Ubah salah satunya sebelum membuat kompetisi atau memulihkan backup/arsip.</div></div>`:'';
-  return `${warning}<div class="sectionhead"><h2>Database Peserta</h2><div class="row"><button class="danger" onclick="randomizeIDs()">Acak / Undi No ID</button><select id="catnew"><option>A</option><option>B</option></select><input id="newname" placeholder="Nama peserta"><button class="primary" onclick="addPlayer()">Tambah</button></div></div><div class="card"><div class="sectionhead"><h2>Kategori A</h2></div>${playerTable('A')}</div><div class="card"><div class="sectionhead"><h2>Kategori B</h2></div>${playerTable('B')}</div>`;
+  const categories=categoryDefinitions();
+  return `${warning}<div class="sectionhead"><h2>Database Peserta</h2><div class="row"><button class="danger" onclick="randomizeIDs()">Acak / Undi No ID</button><select id="catnew">${categories.map(category=>`<option value="${h(category.id)}">${h(category.title)}</option>`).join('')}</select><input id="newname" placeholder="Nama peserta"><button class="primary" onclick="addPlayer()">Tambah</button></div></div>${categories.map(category=>`<div class="card"><div class="sectionhead"><h2>${h(category.title)}</h2></div>${playerTable(category.id)}</div>`).join('')}`;
 }
 function playerTable(c){return `<div class="tablewrap"><table><thead><tr><th>ID</th><th>Nama</th><th>Action</th></tr></thead><tbody>${state.players.filter(p=>p.cat===c).map(p=>`<tr><td>${p.id}</td><td><input type="text" value="${h(p.name)}" onchange="rename('${p.id}',this.value)"></td><td><button class="small danger" onclick="removePlayer('${p.id}')">Hapus</button></td></tr>`).join('')}</tbody></table></div>`}
 function addPlayer(){
@@ -1209,14 +1310,14 @@ function addPlayer(){
 function pairKey(cat,p1,p2){return cat+'|'+[p1,p2].sort().join('|')}
 function rebuildSchedule(preserve=true){
   const old=state.matches||[],settings=currentTournamentSettings();
-  migrateLegacyBracketDraw(settings,old);
+  migrateLegacyBracketDraw(settings,old,categoryIds());
   const previousDraw=JSON.stringify(settings.bracketSlots||{}),previousGroups=JSON.stringify(settings.groups||{});
   let generated;
   if(settings.format==='round-robin'){
     const oldByPair=new Map();
     if(preserve)for(const match of old)if(match.p1&&match.p2)oldByPair.set(pairKey(match.cat,match.p1,match.p2),match);
     generated=[];
-    for(const category of ['A','B']){
+    for(const category of categoryIds()){
       const categoryMatches=roundRobinMatches(state.players.filter(player=>player.cat===category),category,settings);
       generated.push(...categoryMatches.map(match=>{
         const previous=oldByPair.get(pairKey(match.cat,match.p1,match.p2));
@@ -1226,7 +1327,7 @@ function rebuildSchedule(preserve=true){
   }else{
     const oldByKey=new Map();
     if(preserve)for(const match of old)if(match.key)oldByKey.set(match.key,match);
-    generated=buildTournamentMatches(state.players,settings);
+    generated=buildTournamentMatches(state.players,settings,categoryIds());
     const drawChanged=previousDraw!==JSON.stringify(settings.bracketSlots||{})||previousGroups!==JSON.stringify(settings.groups||{});
     generated=generated.map(match=>{
       const previous=oldByKey.get(match.key);
@@ -1245,9 +1346,9 @@ function rebuildSchedule(preserve=true){
   state.matches=autoScheduleMatches(generated,currentScheduleSettings(),idSeed);
   resolveTournamentBrackets(state);
 }
-function makeCompetitionPlayers(countA,countB){
+function makeCompetitionPlayers(categories){
   const players=[];
-  for(const [category,count] of [['A',countA],['B',countB]]){
+  for(const {id:category,count} of categories){
     const existing=state.players.filter(player=>player.cat===category);
     const selected=existing.slice(0,count).map(player=>({...player}));
     const usedIds=new Set(existing.map(player=>player.id));
@@ -1272,7 +1373,7 @@ function rename(id,name){
   participant.name=cleanName;save();render();
 }
 function removePlayer(id){if(!confirm('Hapus peserta dan pertandingan yang melibatkan peserta ini?'))return;state.players=state.players.filter(p=>p.id!==id);rebuildSchedule(true);save();render()}
-function matchLine(m){let o=outcome(m);let sets=(m.sets||[]).map(s=>`${s.a}-${s.b}`).join(' · ');return `<div class="card matchcard"><div><div class="matchmeta">${m.id} · Kategori ${m.cat} · Round ${m.round} · ${h(formatDateWithDay(m.date))} ${m.start||''}</div><div class="player">${h(player(m.p1).name)} <span class="muted">vs</span> ${h(player(m.p2).name)}</div><div class="muted">${sets}</div></div><div>${o?`<span class="pill done">Selesai ${o.wa}-${o.wb}</span>`:`<span class="pill">Terjadwal</span>`}</div></div>`}
+function matchLine(m){let o=outcome(m);let sets=(m.sets||[]).map(s=>`${s.a}-${s.b}`).join(' · ');return `<div class="card matchcard"><div><div class="matchmeta">${m.id} · ${h(categoryTitle(m.cat))} · Round ${m.round} · ${h(formatDateWithDay(m.date))} ${m.start||''}</div><div class="player">${h(player(m.p1).name)} <span class="muted">vs</span> ${h(player(m.p2).name)}</div><div class="muted">${sets}</div></div><div>${o?`<span class="pill done">Selesai ${o.wa}-${o.wb}</span>`:`<span class="pill">Terjadwal</span>`}</div></div>`}
 function schedulePage(){
   const category=document.getElementById('filtercat')?.value||'all';
   const date=document.getElementById('filterdate')?.value||'';
@@ -1291,7 +1392,8 @@ function schedulePage(){
     if(sort==='id')return a.id.localeCompare(b.id);
     return compareDate(a,b);
   });
-  return `<div class="sectionhead"><h2>Jadwal Pertandingan</h2><div class="row"><button onclick="exportScheduleExcel()">Export Excel</button><button onclick="exportSchedulePDF()">Export PDF</button><select id="filtercat" onchange="render()"><option value="all">Semua kategori</option><option value="A">Kategori A</option><option value="B">Kategori B</option></select><input id="filterdate" type="date" onchange="render()" value="${date}"><label>Urutkan <select id="filtersort" onchange="render()"><option value="date-asc" ${sort==='date-asc'?'selected':''}>Tanggal &amp; jam naik</option><option value="date-desc" ${sort==='date-desc'?'selected':''}>Tanggal &amp; jam turun</option><option value="category-a" ${sort==='category-a'?'selected':''}>Kategori A lalu B</option><option value="category-b" ${sort==='category-b'?'selected':''}>Kategori B lalu A</option><option value="round" ${sort==='round'?'selected':''}>Ronde</option><option value="id" ${sort==='id'?'selected':''}>ID pertandingan</option></select></label><button onclick="clearFilters()">Reset</button></div></div><div class="card"><div class="tablewrap"><table><thead><tr><th>ID</th><th>Tanggal</th><th>Jam</th><th>Cat</th><th>Round</th><th>Pemain</th><th>Hasil set</th><th>Status</th><th>Edit</th></tr></thead><tbody>${sorted.map(match=>`<tr><td>${h(match.id)}</td><td><div class="muted">${h(formatDateWithDay(match.date))}</div><input type="date" id="date_${h(match.id)}" value="${h(match.date||'')}"></td><td><input type="time" id="time_${h(match.id)}" value="${h(match.start||'')}"></td><td>${h(match.cat)}</td><td>${h(match.round)}</td><td>${h(player(match.p1).name)} vs ${h(player(match.p2).name)}</td><td>${(match.sets||[]).map(set=>set.a+'-'+set.b).join(' · ')}</td><td>${outcome(match)?'<span class="pill done">Selesai</span>':'<span class="pill">Terjadwal</span>'}</td><td><button class="small primary" onclick="saveSchedule('${h(match.id)}')">Simpan</button></td></tr>`).join('')}</tbody></table></div></div>`;
+  const categories=categoryDefinitions();
+  return `<div class="sectionhead"><h2>Jadwal Pertandingan</h2><div class="row"><button onclick="exportScheduleExcel()">Export Excel</button><button onclick="exportSchedulePDF()">Export PDF</button><select id="filtercat" onchange="render()"><option value="all">Semua kategori</option>${categories.map(item=>`<option value="${h(item.id)}" ${category===item.id?'selected':''}>${h(item.title)}</option>`).join('')}</select><input id="filterdate" type="date" onchange="render()" value="${date}"><label>Urutkan <select id="filtersort" onchange="render()"><option value="date-asc" ${sort==='date-asc'?'selected':''}>Tanggal &amp; jam naik</option><option value="date-desc" ${sort==='date-desc'?'selected':''}>Tanggal &amp; jam turun</option><option value="category-a" ${sort==='category-a'?'selected':''}>Urut kategori naik</option><option value="category-b" ${sort==='category-b'?'selected':''}>Urut kategori turun</option><option value="round" ${sort==='round'?'selected':''}>Ronde</option><option value="id" ${sort==='id'?'selected':''}>ID pertandingan</option></select></label><button onclick="clearFilters()">Reset</button></div></div><div class="card"><div class="tablewrap"><table><thead><tr><th>ID</th><th>Tanggal</th><th>Jam</th><th>Kategori</th><th>Round</th><th>Pemain</th><th>Hasil set</th><th>Status</th><th>Edit</th></tr></thead><tbody>${sorted.map(match=>`<tr><td>${h(match.id)}</td><td><div class="muted">${h(formatDateWithDay(match.date))}</div><input type="date" id="date_${h(match.id)}" value="${h(match.date||'')}"></td><td><input type="time" id="time_${h(match.id)}" value="${h(match.start||'')}"></td><td>${h(categoryTitle(match.cat))}</td><td>${h(match.round)}</td><td>${h(player(match.p1).name)} vs ${h(player(match.p2).name)}</td><td>${(match.sets||[]).map(set=>set.a+'-'+set.b).join(' · ')}</td><td>${outcome(match)?'<span class="pill done">Selesai</span>':'<span class="pill">Terjadwal</span>'}</td><td><button class="small primary" onclick="saveSchedule('${h(match.id)}')">Simpan</button></td></tr>`).join('')}</tbody></table></div></div>`;
 }
 
 function exportStageLabel(match){if(match.stage==='group')return 'Penyisihan Grup';if(match.stage==='knockout')return 'Babak Gugur';return currentTournamentSettings().format==='round-robin'?'LIGA / LEAGUE / ROUND ROBIN':'Pertandingan'}
@@ -1303,7 +1405,7 @@ function competitionSettingsSummary(){
   if(settings.format==='single-elimination')return `SISTEM GUGUR · ${bestOf}`;
   return `LIGA / LEAGUE / ROUND ROBIN · ${bestOf} · 3 poin / kemenangan`;
 }
-function scheduleExportRows(){let arr=[['ID Match','Tanggal','Jam','Kategori','Tahap','Grup','Round','Babak Bagan','ID Pemain 1','Nama Pemain 1','ID Pemain 2','Nama Pemain 2','Skor Set','Status']];let list=state.matches.slice().sort((a,b)=>(a.date||'').localeCompare(b.date||'')||(a.start||'').localeCompare(b.start||''));list.forEach(m=>arr.push([m.id,formatDateWithDay(m.date),m.start||'',m.cat,exportStageLabel(m),m.group||'',m.round,exportBracketRoundLabel(m),m.p1,player(m.p1).name,m.p2,player(m.p2).name,(m.sets||[]).map(s=>`${s.a}-${s.b}`).join(' / '),outcome(m)?'Selesai':'Terjadwal']));return arr}
+function scheduleExportRows(){let arr=[['ID Match','Tanggal','Jam','Kategori','Tahap','Grup','Round','Babak Bagan','ID Pemain 1','Nama Pemain 1','ID Pemain 2','Nama Pemain 2','Skor Set','Status']];let list=state.matches.slice().sort((a,b)=>(a.date||'').localeCompare(b.date||'')||(a.start||'').localeCompare(b.start||''));list.forEach(m=>arr.push([m.id,formatDateWithDay(m.date),m.start||'',categoryTitle(m.cat),exportStageLabel(m),m.group||'',m.round,exportBracketRoundLabel(m),m.p1,player(m.p1).name,m.p2,player(m.p2).name,(m.sets||[]).map(s=>`${s.a}-${s.b}`).join(' / '),outcome(m)?'Selesai':'Terjadwal']));return arr}
 function exportScheduleExcel(){downloadCSV([[competitionTitle()],['Format',exportFormatLabel()],...scheduleExportRows()],slugTitle()+'-Jadwal.csv')}
 function pdfBrandingStyles(){
   return `:root{--pdf-logo:url("${WALL_DEFAULT}")}*{box-sizing:border-box}html,body{margin:0;background:#fff;color:#111}body{position:relative;padding:16px;font:11px Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}.pdf-watermark{position:fixed;inset:0;z-index:0;background-image:var(--pdf-logo);background-position:center;background-repeat:no-repeat;background-size:contain;opacity:.15;pointer-events:none;-webkit-print-color-adjust:exact;print-color-adjust:exact}.pdf-content{position:relative;z-index:1}.pdf-letterhead{display:flex;align-items:center;gap:12px;padding:0 0 10px;margin-bottom:12px;border-bottom:2px solid #334155}.pdf-letterhead-logo{width:54px;height:54px;flex:none;background-image:var(--pdf-logo);background-position:center;background-repeat:no-repeat;background-size:contain}.pdf-letterhead h1{margin:0;color:#14243a;font-size:20px}.pdf-letterhead-subtitle{margin-top:4px;color:#475569;font-size:11px}.pdf-section-title{margin:12px 0 6px;font-size:15px}.pdf-meta{margin:6px 0 12px;color:#475569}h2{margin:12px 0 8px}table{width:100%;border-collapse:collapse;margin-bottom:20px}th,td{border:1px solid #888;padding:5px;text-align:left}th{background:#eee}@media print{@page{size:landscape;margin:9mm}body{padding:0}}`;
@@ -1371,7 +1473,7 @@ function historyPage(){
           <div>
             <b>${h(x.matchId||'-')}</b>
             <div class="matchmeta">
-              ${m?'Kategori '+h(m.cat)+' · Round '+h(m.round):'Pertandingan'}
+              ${m?h(categoryTitle(m.cat))+' · Round '+h(m.round):'Pertandingan'}
               ${m?' · '+h(player(m.p1).name)+' vs '+h(player(m.p2).name):''}
             </div>
           </div>
@@ -1402,8 +1504,13 @@ function historyPage(){
     }).join('')}
   </div>`;
 }
-function scorePage(){let filter=document.getElementById('scorecat')?.value||'all',status=document.getElementById('scorestatus')?.value||'all',list=state.matches.filter(m=>m.p1&&m.p2&&(filter==='all'||m.cat===filter)&&(status==='all'||(status==='done'?!!outcome(m):!outcome(m))));return `<div class="sectionhead"><h2>Input Skor per Set</h2><div class="row"><button onclick="exportResultsExcel()">Export Hasil Excel</button><button onclick="exportResultsPDF()">Export Hasil PDF</button><select id="scorecat" onchange="render()"><option value="all">Semua kategori</option><option value="A">Kategori A</option><option value="B">Kategori B</option></select><select id="scorestatus" onchange="render()"><option value="all">Semua status</option><option value="pending">Belum selesai</option><option value="done">Selesai</option></select></div></div><div class="muted">Isi ${currentTournamentSettings().bestOf===3?'2':currentTournamentSettings().bestOf===5?'3':'4'}–${currentTournamentSettings().bestOf} set. Jumlah kemenangan yang diperlukan menyesuaikan format Best of ${currentTournamentSettings().bestOf}.</div>${list.map(m=>scoreCard(m)).join('')}` }
-function scoreCard(m){let sets=m.sets||[],bestOf=matchBestOf(m);return `<div class="card"><div class="sectionhead"><div><b>${h(m.id)}</b> · ${h(m.cat)} · ${h(formatDateWithDay(m.date))} ${h(m.start||'')}<div class="matchmeta">${h(m.group?`Grup ${m.group}`:m.roundLabel||`Ronde ${m.round}`)}</div></div>${outcome(m)?'<span class="pill done">Selesai</span>':'<span class="pill">Belum selesai</span>'}</div><div class="grid"><div><b>${h(player(m.p1).name)}</b><div class="muted">${h(m.p1)}</div></div><div><b>${h(player(m.p2).name)}</b><div class="muted">${h(m.p2)}</div></div></div><div class="row" style="margin-top:12px;align-items:flex-start"><div class="muted">Set:</div>${Array.from({length:bestOf},(_,i)=>`<div class="scoreinputs"><input type="number" min="0" max="99" id="${m.id}_a${i}" value="${sets[i]?.a??''}" placeholder="0"><span>:</span><input type="number" min="0" max="99" id="${m.id}_b${i}" value="${sets[i]?.b??''}" placeholder="0"></div>`).join('')}</div><div class="row" style="margin-top:12px"><button class="primary" onclick="saveScore('${m.id}')">Simpan skor</button><button class="danger small" onclick="resetScore('${m.id}')">Reset</button>${outcome(m)?`<span class="pill done">Set ${outcome(m).wa}–${outcome(m).wb}</span>`:''}</div></div>`}
+function scorePage(){
+  const filter=document.getElementById('scorecat')?.value||'all',status=document.getElementById('scorestatus')?.value||'all';
+  const list=state.matches.filter(match=>match.p1&&match.p2&&(filter==='all'||match.cat===filter)&&(status==='all'||(status==='done'?!!outcome(match):!outcome(match))));
+  const categories=categoryDefinitions();
+  return `<div class="sectionhead"><h2>Input Skor per Set</h2><div class="row"><button onclick="exportResultsExcel()">Export Hasil Excel</button><button onclick="exportResultsPDF()">Export Hasil PDF</button><select id="scorecat" onchange="render()"><option value="all">Semua kategori</option>${categories.map(category=>`<option value="${h(category.id)}" ${filter===category.id?'selected':''}>${h(category.title)}</option>`).join('')}</select><select id="scorestatus" onchange="render()"><option value="all" ${status==='all'?'selected':''}>Semua status</option><option value="pending" ${status==='pending'?'selected':''}>Belum selesai</option><option value="done" ${status==='done'?'selected':''}>Selesai</option></select></div></div><div class="muted">Isi ${currentTournamentSettings().bestOf===3?'2':currentTournamentSettings().bestOf===5?'3':'4'}–${currentTournamentSettings().bestOf} set. Jumlah kemenangan yang diperlukan menyesuaikan format Best of ${currentTournamentSettings().bestOf}.</div>${list.map(match=>scoreCard(match)).join('')}`;
+}
+function scoreCard(m){let sets=m.sets||[],bestOf=matchBestOf(m);return `<div class="card"><div class="sectionhead"><div><b>${h(m.id)}</b> · ${h(categoryTitle(m.cat))} · ${h(formatDateWithDay(m.date))} ${h(m.start||'')}<div class="matchmeta">${h(m.group?`Grup ${m.group}`:m.roundLabel||`Ronde ${m.round}`)}</div></div>${outcome(m)?'<span class="pill done">Selesai</span>':'<span class="pill">Belum selesai</span>'}</div><div class="grid"><div><b>${h(player(m.p1).name)}</b><div class="muted">${h(m.p1)}</div></div><div><b>${h(player(m.p2).name)}</b><div class="muted">${h(m.p2)}</div></div></div><div class="row" style="margin-top:12px;align-items:flex-start"><div class="muted">Set:</div>${Array.from({length:bestOf},(_,i)=>`<div class="scoreinputs"><input type="number" min="0" max="99" id="${m.id}_a${i}" value="${sets[i]?.a??''}" placeholder="0"><span>:</span><input type="number" min="0" max="99" id="${m.id}_b${i}" value="${sets[i]?.b??''}" placeholder="0"></div>`).join('')}</div><div class="row" style="margin-top:12px"><button class="primary" onclick="saveScore('${m.id}')">Simpan skor</button><button class="danger small" onclick="resetScore('${m.id}')">Reset</button>${outcome(m)?`<span class="pill done">Set ${outcome(m).wa}–${outcome(m).wb}</span>`:''}</div></div>`}
 
 async function saveScore(id){
   let m=state.matches.find(x=>x.id===id);
@@ -1490,14 +1597,14 @@ async function resetScore(id){
 function tournamentStructurePage(){
   const settings=currentTournamentSettings();
   if(settings.format==='round-robin')return '';
-  const bracketSections=['A','B'].map(category=>{
+  const bracketSections=categoryIds().map(category=>{
     const groups=settings.groups?.[category]?Object.keys(settings.groups[category]):[];
     const groupTables=settings.format==='groups-knockout'?groups.map(group=>{
       const rows=groupStandings(state,category,group);
       if(!rows)return '';
       return `<div class="card"><div class="sectionhead"><h3>Grup ${h(group)}</h3><span class="muted">${groupProgressLabel(category,group)}</span></div>${standTableRows(rows)}</div>`;
     }).join(''):'';
-    return `<div class="card"><h2>Bagan Kategori ${category}</h2>${groupTables}${knockoutBracketMarkup(category)}</div>`;
+    return `<div class="card"><h2>Bagan ${h(categoryTitle(category))}</h2>${groupTables}${knockoutBracketMarkup(category)}</div>`;
   }).join('');
   return `<div class="sectionhead"><h2>Struktur ${settings.format==='single-elimination'?'SISTEM GUGUR':'BABAK PENYISIHAN / POOL - GUGUR'}</h2></div>${bracketSections}`;
 }
@@ -1528,6 +1635,7 @@ function archiveCurrentTournamentDraw(){
     archiveType:'draw',
     competitionId:state.competitionId,
     competitionTitle:state.competitionTitle,
+    categories:state.categories,
     players:state.players,
     matches:state.matches,
     tournamentSettings:state.tournamentSettings,
@@ -1545,13 +1653,13 @@ function randomizeTournamentPlacement(){
     return;
   }
   const randomizedPlayers=[];
-  for(const category of ['A','B']){
+  for(const category of categoryIds()){
     randomizedPlayers.push(...shuffleArray(state.players.filter(player=>player.cat===category)));
   }
   const newSettings={...settings,groups:{},bracketSlots:{},bracketDrawFinalized:{}};
   const oldMatches=state.matches||[];
   archiveCurrentTournamentDraw();
-  let generated=buildTournamentMatches(randomizedPlayers,newSettings);
+  let generated=buildTournamentMatches(randomizedPlayers,newSettings,categoryIds());
   state.tournamentSettings=newSettings;
   const idSeed=oldMatches.reduce((max,match)=>Math.max(max,Number(String(match.id||'').replace(/\D/g,''))||0),0);
   state.matches=autoScheduleMatches(generated,currentScheduleSettings(),idSeed);
@@ -1593,7 +1701,7 @@ function saveGroupPlacement(category){
   archiveCurrentTournamentDraw();
   const newSettings={...settings,groups:{...(settings.groups||{}),[category]:placement},bracketSlots:{},bracketDrawFinalized:{}};
   const oldMatches=state.matches||[];
-  const generated=buildTournamentMatches(state.players,newSettings).map(match=>{
+  const generated=buildTournamentMatches(state.players,newSettings,categoryIds()).map(match=>{
     const previous=oldMatches.find(item=>item.key===match.key);
     if(!previous)return match;
     if(match.stage==='knockout')return match;
@@ -1606,7 +1714,7 @@ function saveGroupPlacement(category){
   resolveTournamentBrackets(state);
   save();
   render();
-  alert(`Penempatan Grup Kategori ${category} berhasil disimpan.`);
+  alert(`Penempatan grup ${categoryTitle(category)} berhasil disimpan.`);
 }
 function saveManualBracket(category){
   if(!window.adminHistoryAccess){alert('Silakan login menggunakan akun Admin untuk mengatur bagan.');return}
@@ -1614,7 +1722,7 @@ function saveManualBracket(category){
     alert('Susunan babak grup-gugur ditentukan dari peringkat grup dan hasil undian.');
     return;
   }
-  migrateLegacyBracketDraw(state.tournamentSettings,state.matches);
+  migrateLegacyBracketDraw(state.tournamentSettings,state.matches,categoryIds());
   const firstRound=state.matches.filter(match=>match.cat===category&&match.stage==='knockout'&&match.bracketRound===1);
   const slots=state.tournamentSettings.bracketSlots?.[category];
   if(!Array.isArray(slots)){alert('Data penempatan bye tidak tersedia. Acak ulang bagan terlebih dahulu.');return}
@@ -1667,9 +1775,9 @@ function saveManualBracket(category){
   resolveTournamentBrackets(state);
   save();
   render();
-  alert(`Susunan bagan Kategori ${category} berhasil disimpan.`);
+  alert(`Susunan bagan ${categoryTitle(category)} berhasil disimpan.`);
 }
-function standPage(){return `<div class="sectionhead"><h2>Klasemen & Laporan</h2><div class="row"><button onclick="exportCSV('standings')">Export Klasemen Excel (CSV)</button><button onclick="exportCSV('matches')">Export Hasil Excel (CSV)</button><button onclick="exportBracketCSV()">Export Bagan CSV</button><button onclick="printReport()">Cetak / PDF</button><button onclick="openTV()">Tampilan TV</button></div></div>${tournamentStructurePage()}<div class="card"><h2>Kategori A</h2>${standTable('A')}</div><div class="card"><h2>Kategori B</h2>${standTable('B')}</div><div class="muted">Tie-break otomatis: poin klasemen, head-to-head, selisih set, selisih poin set, lalu total poin set.</div>`}
+function standPage(){return `<div class="sectionhead"><h2>Klasemen & Laporan</h2><div class="row"><button onclick="exportCSV('standings')">Export Klasemen Excel (CSV)</button><button onclick="exportCSV('matches')">Export Hasil Excel (CSV)</button><button onclick="exportBracketCSV()">Export Bagan CSV</button><button onclick="printReport()">Cetak / PDF</button><button onclick="openTV()">Tampilan TV</button></div></div>${tournamentStructurePage()}${categoryIds().map(category=>`<div class="card"><h2>${h(categoryTitle(category))}</h2>${standTable(category)}</div>`).join('')}<div class="muted">Tie-break otomatis: poin klasemen, head-to-head, selisih set, selisih poin set, lalu total poin set.</div>`}
 function standTable(c){
   const rows=standings(c);
   return `<div class="tablewrap"><table><thead><tr><th>Rank</th><th>Peserta</th><th>Main</th><th>Menang</th><th>Kalah</th><th>Set +</th><th>Set -</th><th>Δ Set</th><th>Poin Set +</th><th>Poin Set -</th><th>Δ Poin Set</th><th>Win Rate</th><th>Poin</th></tr></thead><tbody>${rows.map((p,i)=>`<tr><td><b>${i+1}</b></td><td>${h(p.name)}</td><td>${p.played}</td><td>${p.wins}</td><td>${p.loss}</td><td>${p.setsw}</td><td>${p.setsl}</td><td>${p.setdiff>0?'+':''}${p.setdiff}</td><td>${p.ptw}</td><td>${p.ptl}</td><td>${p.ptdiff>0?'+':''}${p.ptdiff}</td><td>${Math.round(p.winrate*100)}%</td><td><b>${p.points}</b></td></tr>`).join('')}</tbody></table></div>`;
@@ -1774,7 +1882,7 @@ function applyGroupKnockoutDraw(category,requestedSlots){
   const settings=currentTournamentSettings();
   const qualifierSources=(settings.bracketSlots?.[category]||[]).filter(source=>source.type==='qualifier');
   if(qualifierSources.length<2||!groupKnockoutCategoryReady(category)){
-    alert(`Klasemen grup Kategori ${category} belum lengkap atau qualifier belum tersedia.`);
+    alert(`Klasemen grup ${categoryTitle(category)} belum lengkap atau qualifier belum tersedia.`);
     return false;
   }
   const groupMatches=state.matches.filter(match=>match.cat===category&&match.stage==='group');
@@ -1818,17 +1926,17 @@ function randomizeGroupKnockoutBracket(category){
   if(!window.adminHistoryAccess){alert('Silakan login menggunakan akun Admin untuk mengatur bagan.');return}
   const settings=currentTournamentSettings();
   if(settings.format!=='groups-knockout'||!groupKnockoutCategoryReady(category)){
-    alert(`Seluruh pertandingan grup Kategori ${category} harus selesai sebelum bagan diundi.`);
+    alert(`Seluruh pertandingan grup ${categoryTitle(category)} harus selesai sebelum bagan diundi.`);
     return;
   }
-  if(!confirm(`Acak ulang bagan Kategori ${category}? Hasil babak gugur aktif akan disimpan ke arsip dan bagan direset.`))return;
+  if(!confirm(`Acak ulang bagan ${categoryTitle(category)}? Hasil babak gugur aktif akan disimpan ke arsip dan bagan direset.`))return;
   applyGroupKnockoutDraw(category,[]);
 }
 function saveGroupKnockoutBracket(category){
   if(!window.adminHistoryAccess){alert('Silakan login menggunakan akun Admin untuk mengatur bagan.');return}
   const settings=currentTournamentSettings();
   if(settings.format!=='groups-knockout'||!groupKnockoutCategoryReady(category)){
-    alert(`Seluruh pertandingan grup Kategori ${category} harus selesai sebelum bagan diatur.`);
+    alert(`Seluruh pertandingan grup ${categoryTitle(category)} harus selesai sebelum bagan diatur.`);
     return;
   }
   const currentSlots=settings.bracketSlots?.[category]||[];
@@ -1855,14 +1963,14 @@ function saveGroupKnockoutBracket(category){
     }
   }
   if(JSON.stringify(selected)===JSON.stringify(currentSlots)){alert('Susunan bagan tidak berubah.');return}
-  if(!confirm(`Simpan susunan manual Kategori ${category}? Bagan gugur aktif akan diarsipkan dan hasilnya direset.`))return;
+  if(!confirm(`Simpan susunan manual ${categoryTitle(category)}? Bagan gugur aktif akan diarsipkan dan hasilnya direset.`))return;
   applyGroupKnockoutDraw(category,selected);
 }
 function bracketAdminPage(){
   const settings=currentTournamentSettings();
   if(settings.format==='round-robin')return `<div class="sectionhead"><h2>Bagan Kompetisi</h2></div><div class="card"><div class="empty">Bagan gugur belum aktif. Pilih SISTEM GUGUR atau BABAK PENYISIHAN / POOL - GUGUR saat membuat kompetisi baru.</div></div>`;
   const seedEditors=[];
-  const placementSections=['A','B'].map(category=>{
+  const placementSections=categoryIds().map(category=>{
     let groupEditor='',groupBracketEditor='';
     if(settings.format==='groups-knockout'){
       const placements=settings.groups?.[category]||{};
@@ -1871,7 +1979,7 @@ function bracketAdminPage(){
         const currentGroup=Object.keys(placements).find(group=>placements[group]?.includes(participant.id))||groupNames[0];
         return `<div class="bracket-match"><div class="bracket-match-head"><span>${h(participant.id)}</span></div><div class="bracket-player"><b>${h(participant.name)}</b></div><select data-placement-cat="${category}" data-player="${h(participant.id)}" data-group="${h(participant.id)}" aria-label="Grup ${h(participant.name)}">${groupNames.map(group=>`<option value="${h(group)}" ${currentGroup===group?'selected':''}>Grup ${h(group)}</option>`).join('')}</select></div>`;
       }).join('');
-      groupEditor=`<div class="card"><div class="sectionhead"><h3>Penempatan Manual Grup Kategori ${category}</h3><button class="primary" onclick="saveGroupPlacement('${category}')">Simpan penempatan grup</button></div><div class="bracket-round-grid">${cards}</div></div>`;
+      groupEditor=`<div class="card"><div class="sectionhead"><h3>Penempatan Manual Grup ${h(categoryTitle(category))}</h3><button class="primary" onclick="saveGroupPlacement('${category}')">Simpan penempatan grup</button></div><div class="bracket-round-grid">${cards}</div></div>`;
       const slots=settings.bracketSlots?.[category]||[];
       const qualifiers=slots.filter(source=>source.type==='qualifier');
       if(groupKnockoutCategoryReady(category)&&settings.bracketDrawFinalized?.[category]&&qualifiers.length){
@@ -1884,12 +1992,12 @@ function bracketAdminPage(){
           const selected=source.type==='bye'?'bye':keyFor(source);
           return `<label class="bracket-match"><span>Slot ${index+1}</span><select data-knockout-slot="${category}"><option value="bye" ${selected==='bye'?'selected':''}>BYE</option>${options.replace(`value="${h(selected)}"`,`value="${h(selected)}" selected`)}</select></label>`;
         }).join('');
-        groupBracketEditor=`<div class="card"><div class="sectionhead"><h3>Susunan Bracket Gugur Kategori ${category}</h3><div class="row"><button onclick="randomizeGroupKnockoutBracket('${category}')">Acak ulang bracket</button><button class="primary" onclick="saveGroupKnockoutBracket('${category}')">Simpan susunan manual</button></div></div><div class="muted">Penerima BYE ditentukan dari qualifier hasil grup. Pilih setiap qualifier tepat satu kali; jumlah BYE harus tetap ${slots.length-qualifiers.length} dan tidak boleh berpasangan BYE-BYE.</div><div class="bracket-round-grid">${slotFields}</div></div>`;
+        groupBracketEditor=`<div class="card"><div class="sectionhead"><h3>Susunan Bracket Gugur ${h(categoryTitle(category))}</h3><div class="row"><button onclick="randomizeGroupKnockoutBracket('${category}')">Acak ulang bracket</button><button class="primary" onclick="saveGroupKnockoutBracket('${category}')">Simpan susunan manual</button></div></div><div class="muted">Penerima BYE ditentukan dari qualifier hasil grup. Pilih setiap qualifier tepat satu kali; jumlah BYE harus tetap ${slots.length-qualifiers.length} dan tidak boleh berpasangan BYE-BYE.</div><div class="bracket-round-grid">${slotFields}</div></div>`;
       }else{
         const message=groupKnockoutCategoryReady(category)
           ?'Undian bracket sedang disiapkan dari hasil grup.'
           :'Pengisian acak atau manual tersedia setelah seluruh pertandingan grup kategori ini selesai.';
-        groupBracketEditor=`<div class="card"><h3>Susunan Bracket Gugur Kategori ${category}</h3><div class="muted">${message}</div></div>`;
+        groupBracketEditor=`<div class="card"><h3>Susunan Bracket Gugur ${h(categoryTitle(category))}</h3><div class="muted">${message}</div></div>`;
       }
     }
     const firstRound=state.matches.filter(match=>match.cat===category&&match.stage==='knockout'&&match.bracketRound===1);
@@ -1904,32 +2012,31 @@ function bracketAdminPage(){
       }
     }
     const byeControls=byePairs.length?`<h3>Penetapan BYE Manual</h3><div class="muted">Pilih penerima BYE di sini, atau gunakan tombol Acak Bagan di atas untuk penetapan sesuai undian. Saat mengganti penerima BYE, masukkan penerima lama ke salah satu pertandingan babak pertama.</div><div class="bracket-round-grid">${byePairs.map(pair=>`<label class="bracket-match"><span>BYE · Slot ${pair.pairIndex+1}</span><select id="bye_${category}_${pair.pairIndex}" aria-label="Penerima BYE slot ${pair.pairIndex+1}">${options.replace(`value="${h(pair.playerId)}"`,`value="${h(pair.playerId)}" selected`)}</select></label>`).join('')}</div>`:'';
-    const seedEditor=settings.format==='single-elimination'&&firstRound.length?`<div class="card"><div class="sectionhead"><h3>Susunan Babak Pertama Kategori ${category}</h3><button class="primary" onclick="saveManualBracket('${category}')">Simpan susunan bagan</button></div>${byeControls}<div class="bracket-round-grid">${firstRound.map(match=>`<div class="bracket-match"><div class="bracket-match-head"><span>${h(match.id||'-')}</span><span>Babak 1</span></div><select id="seed_${h(match.id)}_a" aria-label="Pemain pertama">${options.replace(`value="${h(match.p1)}"`,`value="${h(match.p1)}" selected`)}</select><div style="height:6px"></div><select id="seed_${h(match.id)}_b" aria-label="Pemain kedua">${options.replace(`value="${h(match.p2)}"`,`value="${h(match.p2)}" selected`)}</select></div>`).join('')}</div></div>`:'';
+    const seedEditor=settings.format==='single-elimination'&&firstRound.length?`<div class="card"><div class="sectionhead"><h3>Susunan Babak Pertama ${h(categoryTitle(category))}</h3><button class="primary" onclick="saveManualBracket('${category}')">Simpan susunan bagan</button></div>${byeControls}<div class="bracket-round-grid">${firstRound.map(match=>`<div class="bracket-match"><div class="bracket-match-head"><span>${h(match.id||'-')}</span><span>Babak 1</span></div><select id="seed_${h(match.id)}_a" aria-label="Pemain pertama">${options.replace(`value="${h(match.p1)}"`,`value="${h(match.p1)}" selected`)}</select><div style="height:6px"></div><select id="seed_${h(match.id)}_b" aria-label="Pemain kedua">${options.replace(`value="${h(match.p2)}"`,`value="${h(match.p2)}" selected`)}</select></div>`).join('')}</div></div>`:'';
     if(seedEditor)seedEditors.push(seedEditor);
     const visual=knockoutBracketMarkup(category);
-    return `<div class="card"><h2>Kategori ${category}</h2>${groupEditor}${groupBracketEditor}${visual}</div>`;
+    return `<div class="card"><h2>${h(categoryTitle(category))}</h2>${groupEditor}${groupBracketEditor}${visual}</div>`;
   }).join('');
   return `<div class="sectionhead"><div><h2>Pengaturan & Struktur Bagan</h2><div class="muted">Undian acak tanpa unggulan. Bye ditempatkan pada laga pembuka yang berbeda; grup yang sama dihindari pada pertemuan awal jika memungkinkan.</div></div><div class="row"><button onclick="exportBracketCSV()">Export Bagan CSV</button><button onclick="exportBracketPDF()">Export Bagan PDF</button><button class="primary" onclick="randomizeTournamentPlacement()">${settings.format==='groups-knockout'?'Acak Grup &amp; Bagan':'Acak Bagan'}</button></div></div>${placementSections}${seedEditors.join('')}<div class="muted" style="margin:0 0 16px">BYE tidak dihitung sebagai pertandingan. Penerima dapat mengikuti undian atau dipilih manual oleh admin.</div>`;
 }
 function standingsExportRows(){
   const rows=[['Jenis Klasemen','Kategori','Grup','Rank','ID','Peserta','Main','Menang','Kalah','Set +','Set -','Selisih Set','Poin Set +','Poin Set -','Selisih Poin Set','Win Rate','Poin']];
   const addRows=(type,category,group,ranking)=>ranking.forEach((participant,index)=>rows.push([type,category,group,index+1,participant.id,participant.name,participant.played,participant.wins,participant.loss,participant.setsw,participant.setsl,`${participant.setdiff>0?'+':''}${participant.setdiff}`,participant.ptw,participant.ptl,`${participant.ptdiff>0?'+':''}${participant.ptdiff}`,`${Math.round(participant.winrate*100)}%`,participant.points]));
-  for(const category of ['A','B']){
-    addRows('Kategori',''+category,'Semua',standings(category));
+  for(const category of categoryIds()){
+    addRows('Kategori',categoryTitle(category),'Semua',standings(category));
     if(currentTournamentSettings().format==='groups-knockout'){
       const groups=currentTournamentSettings().groups?.[category]||{};
-      for(const group of Object.keys(groups).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})))addRows('Grup',category,group,groupStandings(state,category,group)||[]);
+      for(const group of Object.keys(groups).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})))addRows('Grup',categoryTitle(category),group,groupStandings(state,category,group)||[]);
     }
   }
   return rows;
 }
-function statsPage(){return `<div class="sectionhead"><h2>Statistik Performa</h2><select id="statcat" onchange="render()"><option>A</option><option>B</option></select></div><div class="card"><canvas id="chart" width="900" height="280"></canvas></div><div class="card"><div class="tablewrap"><table><thead><tr><th>Pemain</th><th>Main</th><th>Menang</th><th>Kalah</th><th>Persentase</th><th>Poin</th></tr></thead><tbody>${statRows()}</tbody></table></div></div>`}
-function statRows(){let c=document.getElementById('statcat')?.value||'A';return standings(c).map(p=>`<tr><td>${h(p.name)}</td><td>${p.played}</td><td>${p.wins}</td><td>${p.loss}</td><td>${Math.round(p.winrate*100)}%</td><td>${p.points}</td></tr>`).join('')}
-function drawChart(){let canvas=document.getElementById('chart');if(!canvas)return;let c=document.getElementById('statcat')?.value||'A',rows=standings(c).slice(0,10),ctx=canvas.getContext('2d'),W=canvas.width,H=canvas.height;ctx.clearRect(0,0,W,H);let pad=45,bw=(W-pad*2)/Math.max(rows.length,1);ctx.strokeStyle='#263a52';ctx.fillStyle='#8da5bf';ctx.font='14px Arial';ctx.beginPath();ctx.moveTo(pad,15);ctx.lineTo(pad,H-pad);ctx.lineTo(W-10,H-pad);ctx.stroke();rows.forEach((p,i)=>{let bh=(H-pad-40)*p.points/Math.max(3,...rows.map(x=>x.points));let x=pad+i*bw+bw*.15,y=H-pad-bh;ctx.fillStyle='#42c6d6';ctx.fillRect(x,y,bw*.7,bh);ctx.fillStyle='#e9f2fc';ctx.textAlign='center';ctx.fillText(p.points,x+bw*.35,y-7);ctx.save();ctx.translate(x+bw*.35,H-pad+15);ctx.rotate(-.5);ctx.fillText(p.name.substring(0,14),0,0);ctx.restore()})}
+function statRows(){let c=document.getElementById('statcat')?.value||categoryIds()[0];return standings(c).map(p=>`<tr><td>${h(p.name)}</td><td>${p.played}</td><td>${p.wins}</td><td>${p.loss}</td><td>${Math.round(p.winrate*100)}%</td><td>${p.points}</td></tr>`).join('')}
+function drawChart(){let canvas=document.getElementById('chart');if(!canvas)return;let c=document.getElementById('statcat')?.value||categoryIds()[0],rows=standings(c).slice(0,10),ctx=canvas.getContext('2d'),W=canvas.width,H=canvas.height;ctx.clearRect(0,0,W,H);let pad=45,bw=(W-pad*2)/Math.max(rows.length,1);ctx.strokeStyle='#263a52';ctx.fillStyle='#8da5bf';ctx.font='14px Arial';ctx.beginPath();ctx.moveTo(pad,15);ctx.lineTo(pad,H-pad);ctx.lineTo(W-10,H-pad);ctx.stroke();rows.forEach((p,i)=>{let bh=(H-pad-40)*p.points/Math.max(3,...rows.map(x=>x.points));let x=pad+i*bw+bw*.15,y=H-pad-bh;ctx.fillStyle='#42c6d6';ctx.fillRect(x,y,bw*.7,bh);ctx.fillStyle='#e9f2fc';ctx.textAlign='center';ctx.fillText(p.points,x+bw*.35,y-7);ctx.save();ctx.translate(x+bw*.35,H-pad+15);ctx.rotate(-.5);ctx.fillText(p.name.substring(0,14),0,0);ctx.restore()})}
 function tvtable(rows){return `<div class="tv-desktop-standings"><div class="tablewrap"><table class="tvtable"><thead><tr><th>#</th><th>ID</th><th>Peserta</th><th>M</th><th>W</th><th>L</th><th>Set+</th><th>Set-</th><th>Δ Set</th><th>Poin+</th><th>Poin-</th><th>Δ Poin</th><th>Win%</th><th>Pts</th></tr></thead><tbody>${rows.map((p,i)=>`<tr><td><b>#${i+1}</b></td><td>${h(p.id)}</td><td>${h(p.name)}</td><td>${p.played}</td><td>${p.wins}</td><td>${p.loss}</td><td>${p.setsw}</td><td>${p.setsl}</td><td>${p.setdiff>0?'+':''}${p.setdiff}</td><td>${p.ptw}</td><td>${p.ptl}</td><td>${p.ptdiff>0?'+':''}${p.ptdiff}</td><td>${Math.round(p.winrate*100)}%</td><td><b>${p.points}</b></td></tr>`).join('')}</tbody></table></div></div><div class="tv-mobile-standings"><div class="tablewrap"><table class="tvtable tvtable-mobile"><colgroup><col class="rank"><col class="id"><col class="name"><col class="stat"><col class="stat"><col class="stat"><col class="set"><col class="set"><col class="delta"><col class="point"><col class="point"><col class="delta-point"><col class="winrate"><col class="pts"></colgroup><thead><tr><th title="Ranking">#</th><th>ID</th><th>Peserta</th><th title="Main">M</th><th title="Menang">W</th><th title="Kalah">L</th><th title="Set Menang">S+</th><th title="Set Kalah">S-</th><th title="Selisih Set">ΔS</th><th title="Poin Set +">P+</th><th title="Poin Set -">P-</th><th title="Selisih Poin">ΔP</th><th title="Win Rate">Win%</th><th>Pts</th></tr></thead><tbody>${rows.map((p,i)=>`<tr><td><b>#${i+1}</b></td><td>${h(p.id)}</td><td class="tv-mobile-player">${h(p.name)}</td><td>${p.played}</td><td>${p.wins}</td><td>${p.loss}</td><td>${p.setsw}</td><td>${p.setsl}</td><td>${p.setdiff>0?'+':''}${p.setdiff}</td><td>${p.ptw}</td><td>${p.ptl}</td><td>${p.ptdiff>0?'+':''}${p.ptdiff}</td><td>${Math.round(p.winrate*100)}%</td><td><b>${p.points}</b></td></tr>`).join('')}</tbody></table></div></div>`}
 function openTV(){let t=document.getElementById('tv');t.classList.add('show');renderTVPublic()}
 function setTVView(view){if(!['standings','schedule','results','bracket'].includes(view))return;tvView=view;renderTVPublic()}
-function setTVCategory(category){if(!['all','A','B'].includes(category))return;tvCategory=category;renderTVPublic()}
+function setTVCategory(category){if(category!=='all'&&!categoryIds().includes(category))return;tvCategory=category;renderTVPublic()}
 function renderTVPublic(){
   const content=document.getElementById('tvcontent');
   if(state.tvBlocked){document.getElementById('tvdate').innerHTML='';content.innerHTML='<div class="tv-blocked">AKSES TV DITUTUP</div>';return}
@@ -1943,30 +2050,30 @@ function renderTVPublic(){
   const navigation=`<div class="tv-navigation"><div class="tv-view-nav" role="tablist" aria-label="Tampilan TV">${tabs.map(([view,label])=>`<button type="button" class="${tvView===view?'active':''}" onclick="setTVView('${view}')">${label}</button>`).join('')}</div><div class="tv-overview"><span>${completedMatches}/${allMatches} pertandingan selesai · ${allMatches-completedMatches} tersisa</span><strong>${progress}%</strong></div><div class="tv-progress"><span style="width:${progress}%"></span></div></div>`;
   let panel='';
   if(tvView==='standings'){
-    panel=`<div class="tv-standings-grid">${['A','B'].map(category=>{const rows=standings(category);return `<section class="tv-category tv-category-${category.toLowerCase()}"><h2>Kategori ${category} <span>${rows.length} peserta</span></h2>${tvtable(rows)}</section>`}).join('')}</div>`;
+    panel=`<div class="tv-standings-grid">${categoryIds().map(category=>{const rows=standings(category);return `<section class="tv-category tv-category-${category.toLowerCase()}"><h2>${h(categoryTitle(category))} <span>${rows.length} peserta</span></h2>${tvtable(rows)}</section>`}).join('')}</div>`;
   }else if(tvView==='schedule'){
-    panel=`<section class="tv-panel"><h2>Jadwal Berikutnya</h2>${upcoming.length?`<div class="tv-match-list">${upcoming.map(match=>`<article class="tv-match"><div class="tv-match-main"><b>${h(match.id||'-')} · Kategori ${h(match.cat)} · Ronde ${h(match.round)}</b><div>${h(player(match.p1).name)} <span class="muted">vs</span> ${h(player(match.p2).name)}</div></div><div class="tv-match-date">${h(formatDateWithDay(match.date))}<br>${h(match.start||'')}</div></article>`).join('')}</div>`:'<div class="empty">Tidak ada jadwal tersisa.</div>'}</section>`;
+    panel=`<section class="tv-panel"><h2>Jadwal Berikutnya</h2>${upcoming.length?`<div class="tv-match-list">${upcoming.map(match=>`<article class="tv-match"><div class="tv-match-main"><b>${h(match.id||'-')} · ${h(categoryTitle(match.cat))} · Ronde ${h(match.round)}</b><div>${h(player(match.p1).name)} <span class="muted">vs</span> ${h(player(match.p2).name)}</div></div><div class="tv-match-date">${h(formatDateWithDay(match.date))}<br>${h(match.start||'')}</div></article>`).join('')}</div>`:'<div class="empty">Tidak ada jadwal tersisa.</div>'}</section>`;
   }else if(tvView==='bracket'){
     const format=currentTournamentSettings().format;
     if(format==='round-robin'){
       panel='<section class="tv-panel"><h2>Bagan</h2><div class="empty">Kompetisi menggunakan format LIGA / LEAGUE / ROUND ROBIN.</div></section>';
     }else{
-      panel=['A','B'].map(category=>{
+      panel=categoryIds().map(category=>{
         const groups=format==='groups-knockout'?Object.keys(currentTournamentSettings().groups?.[category]||{}).map(group=>{
           const rows=groupStandings(state,category,group);
           return rows?`<section class="tv-category"><h2>Grup ${h(group)}</h2><div class="muted" style="margin:-6px 0 8px">${h(groupProgressLabel(category,group))}</div>${tvtable(rows)}</section>`:'';
         }).join(''):'';
-        return `<section class="tv-panel"><h2>Kategori ${category}</h2>${groups}${knockoutBracketMarkup(category,{tv:true})}</section>`;
+        return `<section class="tv-panel"><h2>${h(categoryTitle(category))}</h2>${groups}${knockoutBracketMarkup(category,{tv:true})}</section>`;
       }).join('');
     }
   }else{
-    panel=`<section class="tv-panel"><h2>Hasil Terbaru</h2>${completed.length?`<div class="tv-match-list">${completed.map(match=>{const result=outcome(match);return `<article class="tv-match"><div class="tv-match-main"><b>${h(match.id||'-')} · Kategori ${h(match.cat)} · Ronde ${h(match.round)}</b><div>${h(player(match.p1).name)} <span class="muted">vs</span> ${h(player(match.p2).name)}</div><div class="muted">${h(formatDateWithDay(match.date))} · ${(match.sets||[]).map(set=>`${set.a}-${set.b}`).join(' · ')}</div></div><div class="tv-result-score"><b>${h(player(result.winner).name)}</b><span>${result.wa}-${result.wb}</span></div></article>`}).join('')}</div>`:'<div class="empty">Belum ada pertandingan selesai.</div>'}</section>`;
+    panel=`<section class="tv-panel"><h2>Hasil Terbaru</h2>${completed.length?`<div class="tv-match-list">${completed.map(match=>{const result=outcome(match);return `<article class="tv-match"><div class="tv-match-main"><b>${h(match.id||'-')} · ${h(categoryTitle(match.cat))} · Ronde ${h(match.round)}</b><div>${h(player(match.p1).name)} <span class="muted">vs</span> ${h(player(match.p2).name)}</div><div class="muted">${h(formatDateWithDay(match.date))} · ${(match.sets||[]).map(set=>`${set.a}-${set.b}`).join(' · ')}</div></div><div class="tv-result-score"><b>${h(player(result.winner).name)}</b><span>${result.wa}-${result.wb}</span></div></article>`}).join('')}</div>`:'<div class="empty">Belum ada pertandingan selesai.</div>'}</section>`;
   }
   content.innerHTML=navigation+panel;
 }
 function closeTV(){if(isTVMode())return;document.getElementById('tv').classList.remove('show')}
 function toggleTVBlock(){state.tvBlocked=!state.tvBlocked;save();render();alert(state.tvBlocked?'Tampilan TV peserta diblokir.':'Tampilan TV peserta dibuka kembali.')}
-function randomizeIDs(){if(!confirm('Acak ID peserta dalam kategori masing-masing? Referensi ID di jadwal dan penempatan bye akan ikut diperbarui.'))return;for(let c of ['A','B']){let ps=state.players.filter(p=>p.cat===c),ids=ps.map(p=>p.id),sh=ids.slice();for(let i=sh.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[sh[i],sh[j]]=[sh[j],sh[i]]}let map={};ps.forEach((p,i)=>map[p.id]=sh[i]);ps.forEach(p=>p.id=map[p.id]);state.matches.forEach(m=>{if(m.cat===c){m.p1=map[m.p1]||m.p1;m.p2=map[m.p2]||m.p2;if(m.source1?.type==='player')m.source1.id=map[m.source1.id]||m.source1.id;if(m.source2?.type==='player')m.source2.id=map[m.source2.id]||m.source2.id}});for(const source of state.tournamentSettings?.bracketSlots?.[c]||[])if(source.type==='player')source.id=map[source.id]||source.id;for(const idsInGroup of Object.values(state.tournamentSettings?.groups?.[c]||{}))for(let i=0;i<idsInGroup.length;i++)idsInGroup[i]=map[idsInGroup[i]]||idsInGroup[i]}resolveTournamentBrackets(state);save();render();alert('Pengundian ID selesai. Jadwal dan data peserta telah disinkronkan.')}
+function randomizeIDs(){if(!confirm('Acak ID peserta dalam kategori masing-masing? Referensi ID di jadwal dan penempatan bye akan ikut diperbarui.'))return;for(const c of categoryIds()){const players=state.players.filter(player=>player.cat===c),ids=players.map(player=>player.id),shuffled=ids.slice();for(let i=shuffled.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[shuffled[i],shuffled[j]]=[shuffled[j],shuffled[i]]}const map={};players.forEach((player,index)=>map[player.id]=shuffled[index]);players.forEach(player=>player.id=map[player.id]);state.matches.forEach(match=>{if(match.cat===c){match.p1=map[match.p1]||match.p1;match.p2=map[match.p2]||match.p2;if(match.source1?.type==='player')match.source1.id=map[match.source1.id]||match.source1.id;if(match.source2?.type==='player')match.source2.id=map[match.source2.id]||match.source2.id}});for(const source of state.tournamentSettings?.bracketSlots?.[c]||[])if(source.type==='player')source.id=map[source.id]||source.id;for(const idsInGroup of Object.values(state.tournamentSettings?.groups?.[c]||{}))for(let index=0;index<idsInGroup.length;index++)idsInGroup[index]=map[idsInGroup[index]]||idsInGroup[index]}resolveTournamentBrackets(state);save();render();alert('Pengundian ID selesai. Jadwal dan data peserta telah disinkronkan.')}
 function saveSchedule(id){let m=state.matches.find(x=>x.id===id);let d=document.getElementById('date_'+id).value,t=document.getElementById('time_'+id).value;if(!d||!t)return alert('Tanggal dan jam harus diisi.');m.date=d;m.start=t;save();render();alert('Jadwal berhasil diperbarui.')}
 
 function exportData(){let blob=new Blob([JSON.stringify(state,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=slugTitle()+'-backup.json';a.click();URL.revokeObjectURL(a.href)}
@@ -1995,20 +2102,20 @@ function bracketMatchScheduleStatus(match,result){
 function bracketExportRows(){
   const rows=[['Jenis Data','Kategori','Grup','Posisi','Babak','ID Match','Tanggal','Jam','Sumber Peserta 1','Sumber Peserta 2','Peserta 1','Peserta 2','Skor Set','Set P1','Set P2','Pemenang','Status']];
   const settings=currentTournamentSettings();
-  for(const category of ['A','B']){
+  for(const category of categoryIds()){
     const slots=settings.bracketSlots?.[category]||[];
     const matches=state.matches.filter(match=>match.cat===category&&match.stage==='knockout').sort((a,b)=>(a.bracketRound||0)-(b.bracketRound||0)||String(a.key||'').localeCompare(String(b.key||'')));
     const pending=settings.format==='groups-knockout'&&!settings.bracketDrawFinalized?.[category];
-    if(!slots.length&&!matches.length){rows.push(['Info',category,'','','','','','','','','','','','','','','Bagan belum tersedia']);continue}
+    if(!slots.length&&!matches.length){rows.push(['Info',categoryTitle(category),'','','','','','','','','','','','','','','Bagan belum tersedia']);continue}
     slots.forEach((source,index)=>{
       const group=source.type==='qualifier'?source.group:'';
       const label=bracketSourceExportLabel(source,pending);
-      rows.push(['Slot',category,group,`Slot ${index+1}`,bracketRoundLabel(1,Math.max(1,...matches.map(match=>Number(match.bracketRound)||1))),'','','',label,'','','','','','','',source.type==='bye'?(pending?'BYE sementara':'BYE'):pending?'Menunggu hasil grup':'Tersedia']);
+      rows.push(['Slot',categoryTitle(category),group,`Slot ${index+1}`,bracketRoundLabel(1,Math.max(1,...matches.map(match=>Number(match.bracketRound)||1))),'','','',label,'','','','','','','',source.type==='bye'?(pending?'BYE sementara':'BYE'):pending?'Menunggu hasil grup':'Tersedia']);
     });
     for(const match of matches){
       const result=outcome(match);
       const date=match.date&&match.date!=='Belum dijadwalkan'?formatDateWithDay(match.date):'Belum dijadwalkan';
-      rows.push(['Pertandingan',category,match.group||'',`Match ${String(match.key||'').split('|').pop()||''}`,exportBracketRoundLabel(match),match.id||'',date,match.start||'Belum dijadwalkan',bracketSourceExportLabel(match.source1,pending),bracketSourceExportLabel(match.source2,pending),match.p1?player(match.p1).name:'',match.p2?player(match.p2).name:'',(match.sets||[]).map(set=>`${set.a}-${set.b}`).join(' / '),result?.wa??'',result?.wb??'',result?player(result.winner).name:'',bracketMatchScheduleStatus(match,result)]);
+      rows.push(['Pertandingan',categoryTitle(category),match.group||'',`Match ${String(match.key||'').split('|').pop()||''}`,exportBracketRoundLabel(match),match.id||'',date,match.start||'Belum dijadwalkan',bracketSourceExportLabel(match.source1,pending),bracketSourceExportLabel(match.source2,pending),match.p1?player(match.p1).name:'',match.p2?player(match.p2).name:'',(match.sets||[]).map(set=>`${set.a}-${set.b}`).join(' / '),result?.wa??'',result?.wb??'',result?player(result.winner).name:'',bracketMatchScheduleStatus(match,result)]);
     }
   }
   return rows;
@@ -2022,14 +2129,14 @@ function exportBracketPDF(){
     alert('Format LIGA / LEAGUE / ROUND ROBIN tidak menggunakan bagan gugur.');
     return;
   }
-  const sections=['A','B'].map(category=>`<section class="report-bracket-category"><h2>Bagan Gugur Kategori ${h(category)}</h2>${knockoutBracketMarkup(category)}</section>`).join('');
+  const sections=categoryIds().map(category=>`<section class="report-bracket-category"><h2>Bagan Gugur ${h(categoryTitle(category))}</h2>${knockoutBracketMarkup(category)}</section>`).join('');
   const w=window.open('','_blank');
   if(!w){alert('Popup diblokir. Izinkan popup untuk menyimpan bagan sebagai PDF.');return}
   w.document.write(`<!doctype html><html lang="id"><head><meta charset="utf-8"><title>${h(competitionTitle())} - Bagan</title><style>${pdfBrandingStyles()}${bracketPrintStyles()}@media print{.report-bracket-category+.report-bracket-category{page-break-before:always;break-before:page}}</style></head><body>${pdfLetterheadMarkup('BAGAN PERTANDINGAN')}${sections}</main><script>window.onload=()=>window.print()<\/script></body></html>`);
   w.document.close();
 }
 function exportCSV(kind){if(kind==='standings'){downloadCSV([[competitionTitle()],['Format',exportFormatLabel()],...standingsExportRows()],slugTitle()+'-Klasemen.csv')}else{downloadCSV([[competitionTitle()],['Format',exportFormatLabel()],...resultExportRows()],slugTitle()+'-Hasil-Pertandingan.csv')}}
-function resultExportRows(){let rows=[['ID Match','Tanggal','Jam','Kategori','Tahap','Grup','Round','Babak Bagan','ID Pemain 1','Nama Pemain 1','ID Pemain 2','Nama Pemain 2','Set 1','Set 2','Set 3','Set 4','Set 5','Set P1','Set P2','Pemenang','Status']];state.matches.filter(m=>outcome(m)).sort((a,b)=>(a.date||'').localeCompare(b.date||'')||(a.start||'').localeCompare(b.start||'')).forEach(m=>{let o=outcome(m),ss=m.sets||[];rows.push([m.id,formatDateWithDay(m.date),m.start||'',m.cat,exportStageLabel(m),m.group||'',m.round,exportBracketRoundLabel(m),m.p1,player(m.p1).name,m.p2,player(m.p2).name,...[0,1,2,3,4].map(i=>ss[i]?`${ss[i].a}-${ss[i].b}`:''),o.wa,o.wb,player(o.winner).name,'Selesai'])});return rows}
+function resultExportRows(){let rows=[['ID Match','Tanggal','Jam','Kategori','Tahap','Grup','Round','Babak Bagan','ID Pemain 1','Nama Pemain 1','ID Pemain 2','Nama Pemain 2','Set 1','Set 2','Set 3','Set 4','Set 5','Set P1','Set P2','Pemenang','Status']];state.matches.filter(m=>outcome(m)).sort((a,b)=>(a.date||'').localeCompare(b.date||'')||(a.start||'').localeCompare(b.start||'')).forEach(m=>{let o=outcome(m),ss=m.sets||[];rows.push([m.id,formatDateWithDay(m.date),m.start||'',categoryTitle(m.cat),exportStageLabel(m),m.group||'',m.round,exportBracketRoundLabel(m),m.p1,player(m.p1).name,m.p2,player(m.p2).name,...[0,1,2,3,4].map(i=>ss[i]?`${ss[i].a}-${ss[i].b}`:''),o.wa,o.wb,player(o.winner).name,'Selesai'])});return rows}
 function exportResultsExcel(){downloadCSV([[competitionTitle()],['Format',exportFormatLabel()],...resultExportRows()],slugTitle()+'-Hasil-Pertandingan.csv')}
 function exportResultsPDF(){
   const rows=resultExportRows(),body=rows.slice(1).map(row=>`<tr>${row.map(value=>`<td>${h(value)}</td>`).join('')}</tr>`).join(''),w=window.open('','_blank');
@@ -2042,29 +2149,29 @@ function printReport(){
   const totalMatches=state.matches.length;
   const completedMatches=state.matches.filter(match=>outcome(match)).length;
   const totalSetPoints=state.matches.filter(match=>outcome(match)).reduce((total,match)=>total+(match.sets||[]).reduce((sum,set)=>sum+set.a+set.b,0),0);
-  const summaryRows=['A','B'].map(category=>{
+  const summaryRows=categoryIds().map(category=>{
     const matches=state.matches.filter(match=>match.cat===category);
     const completed=matches.filter(match=>outcome(match)).length;
-    return `<tr><td>Kategori ${category}</td><td>${state.players.filter(player=>player.cat===category).length}</td><td>${completed}/${matches.length}</td><td>${Math.round(completed/Math.max(1,matches.length)*100)}%</td></tr>`;
+    return `<tr><td>${h(categoryTitle(category))}</td><td>${state.players.filter(player=>player.cat===category).length}</td><td>${completed}/${matches.length}</td><td>${Math.round(completed/Math.max(1,matches.length)*100)}%</td></tr>`;
   }).join('');
   const summary=`<h2>Ringkasan Kompetisi</h2><p>Aturan: ${h(competitionSettingsSummary())} · Total pertandingan: ${totalMatches} · Selesai: ${completedMatches} · Belum selesai: ${totalMatches-completedMatches} · Progres: ${Math.round(completedMatches/Math.max(1,totalMatches)*100)}% · Total poin set: ${totalSetPoints.toLocaleString('id-ID')}</p><table><thead><tr><th>Kategori</th><th>Peserta</th><th>Pertandingan selesai</th><th>Progres</th></tr></thead><tbody>${summaryRows}</tbody></table>`;
-  const rankingTables=['A','B'].map(category=>{
+  const rankingTables=categoryIds().map(category=>{
     const rows=standings(category);
-    return `<h2>Klasemen Kategori ${category}</h2><table><thead><tr><th>Rank</th><th>ID</th><th>Peserta</th><th>Main</th><th>Menang</th><th>Kalah</th><th>Set +</th><th>Set -</th><th>Selisih Set</th><th>Poin Set +</th><th>Poin Set -</th><th>Selisih Poin Set</th><th>Win Rate</th><th>Poin</th></tr></thead><tbody>${rows.map((player,index)=>`<tr><td>${index+1}</td><td>${h(player.id)}</td><td>${h(player.name)}</td><td>${player.played}</td><td>${player.wins}</td><td>${player.loss}</td><td>${player.setsw}</td><td>${player.setsl}</td><td>${player.setdiff>0?'+':''}${player.setdiff}</td><td>${player.ptw}</td><td>${player.ptl}</td><td>${player.ptdiff>0?'+':''}${player.ptdiff}</td><td>${Math.round(player.winrate*100)}%</td><td>${player.points}</td></tr>`).join('')}</tbody></table>`;
+    return `<h2>Klasemen ${h(categoryTitle(category))}</h2><table><thead><tr><th>Rank</th><th>ID</th><th>Peserta</th><th>Main</th><th>Menang</th><th>Kalah</th><th>Set +</th><th>Set -</th><th>Selisih Set</th><th>Poin Set +</th><th>Poin Set -</th><th>Selisih Poin Set</th><th>Win Rate</th><th>Poin</th></tr></thead><tbody>${rows.map((player,index)=>`<tr><td>${index+1}</td><td>${h(player.id)}</td><td>${h(player.name)}</td><td>${player.played}</td><td>${player.wins}</td><td>${player.loss}</td><td>${player.setsw}</td><td>${player.setsl}</td><td>${player.setdiff>0?'+':''}${player.setdiff}</td><td>${player.ptw}</td><td>${player.ptl}</td><td>${player.ptdiff>0?'+':''}${player.ptdiff}</td><td>${Math.round(player.winrate*100)}%</td><td>${player.points}</td></tr>`).join('')}</tbody></table>`;
   }).join('');
-  const groupTables=currentTournamentSettings().format==='groups-knockout'?['A','B'].map(category=>{
+  const groupTables=currentTournamentSettings().format==='groups-knockout'?categoryIds().map(category=>{
     const groups=currentTournamentSettings().groups?.[category]||{};
     return Object.keys(groups).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).map(group=>{
       const rows=groupStandings(state,category,group)||[];
-      return `<h3>Kategori ${h(category)} · Grup ${h(group)}</h3><table><thead><tr><th>Rank</th><th>ID</th><th>Peserta</th><th>Main</th><th>Menang</th><th>Kalah</th><th>Set +</th><th>Set -</th><th>Selisih Set</th><th>Poin Set +</th><th>Poin Set -</th><th>Selisih Poin</th><th>Win Rate</th><th>Poin</th></tr></thead><tbody>${rows.map((participant,index)=>`<tr><td>${index+1}</td><td>${h(participant.id)}</td><td>${h(participant.name)}</td><td>${participant.played}</td><td>${participant.wins}</td><td>${participant.loss}</td><td>${participant.setsw}</td><td>${participant.setsl}</td><td>${participant.setdiff>0?'+':''}${participant.setdiff}</td><td>${participant.ptw}</td><td>${participant.ptl}</td><td>${participant.ptdiff>0?'+':''}${participant.ptdiff}</td><td>${Math.round(participant.winrate*100)}%</td><td>${participant.points}</td></tr>`).join('')}</tbody></table>`;
+      return `<h3>${h(categoryTitle(category))} · Grup ${h(group)}</h3><table><thead><tr><th>Rank</th><th>ID</th><th>Peserta</th><th>Main</th><th>Menang</th><th>Kalah</th><th>Set +</th><th>Set -</th><th>Selisih Set</th><th>Poin Set +</th><th>Poin Set -</th><th>Selisih Poin</th><th>Win Rate</th><th>Poin</th></tr></thead><tbody>${rows.map((participant,index)=>`<tr><td>${index+1}</td><td>${h(participant.id)}</td><td>${h(participant.name)}</td><td>${participant.played}</td><td>${participant.wins}</td><td>${participant.loss}</td><td>${participant.setsw}</td><td>${participant.setsl}</td><td>${participant.setdiff>0?'+':''}${participant.setdiff}</td><td>${participant.ptw}</td><td>${participant.ptl}</td><td>${participant.ptdiff>0?'+':''}${participant.ptdiff}</td><td>${Math.round(participant.winrate*100)}%</td><td>${participant.points}</td></tr>`).join('')}</tbody></table>`;
     }).join('');
   }).join(''):'';
   const bracketSections=currentTournamentSettings().format==='round-robin'
     ?'<section class="report-bracket-category"><h2>Struktur Bagan</h2><p>Kompetisi menggunakan format LIGA / LEAGUE / ROUND ROBIN.</p></section>'
-    :['A','B'].map(category=>`<section class="report-bracket-category"><h2>Bagan Gugur Kategori ${h(category)}</h2>${knockoutBracketMarkup(category)}</section>`).join('');
+    :categoryIds().map(category=>`<section class="report-bracket-category"><h2>Bagan Gugur ${h(categoryTitle(category))}</h2>${knockoutBracketMarkup(category)}</section>`).join('');
   const completedRows=state.matches.filter(match=>outcome(match)).map(match=>{
     const result=outcome(match);
-    return `<tr><td>${h(match.id)}</td><td>${h(match.cat)}</td><td>${h(exportStageLabel(match))}</td><td>${h(match.group||'')}</td><td>${h(exportBracketRoundLabel(match)||match.round)}</td><td>${h(formatDateWithDay(match.date))}</td><td>${h(match.start||'')}</td><td>${h(player(match.p1).name)} vs ${h(player(match.p2).name)}</td><td>${(match.sets||[]).map(set=>set.a+'-'+set.b).join(' | ')}</td><td>${result.wa}-${result.wb}</td></tr>`;
+    return `<tr><td>${h(match.id)}</td><td>${h(categoryTitle(match.cat))}</td><td>${h(exportStageLabel(match))}</td><td>${h(match.group||'')}</td><td>${h(exportBracketRoundLabel(match)||match.round)}</td><td>${h(formatDateWithDay(match.date))}</td><td>${h(match.start||'')}</td><td>${h(player(match.p1).name)} vs ${h(player(match.p2).name)}</td><td>${(match.sets||[]).map(set=>set.a+'-'+set.b).join(' | ')}</td><td>${result.wa}-${result.wb}</td></tr>`;
   }).join('');
   const results=`<h2>Hasil Pertandingan Selesai</h2><table><thead><tr><th>ID</th><th>Kategori</th><th>Tahap</th><th>Grup</th><th>Round/Babak</th><th>Tanggal</th><th>Jam</th><th>Pemain</th><th>Skor Set</th><th>Hasil</th></tr></thead><tbody>${completedRows}</tbody></table>`;
   const w=window.open('','_blank');
@@ -2483,14 +2590,14 @@ try{
  function populate(){
   if(!league?.matches)return;
   let sel=$('uMatch'),old=sel.value;
-  sel.innerHTML=league.matches.map(m=>`<option value="${escapeHtml(m.id)}">${escapeHtml(m.id)} · ${escapeHtml(m.cat)} · ${escapeHtml(player(m.p1))} vs ${escapeHtml(player(m.p2))} · ${escapeHtml(formatDateWithDay(m.date))} · ${(m.sets||[]).length?'ADA SKOR':''}</option>`).join('');
+  sel.innerHTML=league.matches.map(m=>`<option value="${escapeHtml(m.id)}">${escapeHtml(m.id)} · ${escapeHtml(categoryTitle(m.cat))} · ${escapeHtml(player(m.p1))} vs ${escapeHtml(player(m.p2))} · ${escapeHtml(formatDateWithDay(m.date))} · ${(m.sets||[]).length?'ADA SKOR':''}</option>`).join('');
   if(old)sel.value=old;
   info();
   watchUmpireEvidence();
  }
  function info(){
   let m=selectedMatch();
-  $('uMatchInfo').textContent=m?`${m.id} · Kategori ${m.cat} · Round ${m.round} · ${formatDateWithDay(m.date)} ${m.start||''}`:'';
+  $('uMatchInfo').textContent=m?`${m.id} · ${categoryTitle(m.cat)} · Round ${m.round} · ${formatDateWithDay(m.date)} ${m.start||''}`:'';
   $('uPlayerA').textContent=m?player(m.p1):'—';
   $('uPlayerB').textContent=m?player(m.p2):'—';
   if(!m){$('uSavedCard').style.display='none';$('uSavedScore').textContent='Pilih pertandingan untuk melihat skor.';$('uLastChange').textContent='';return}
