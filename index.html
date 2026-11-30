@@ -1929,6 +1929,15 @@ import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from
  const app=initializeApp(firebaseConfig),db=getDatabase(app),auth=getAuth(app),dataRef=ref(db,'liga678/data'),wallRef=ref(db,'liga678/wallpaper');
  let suppress=false,adminUid="HT1kEOfLfxUgE4VTlY8MVZ0HAsw1";
 const toFirebasePayload=data=>JSON.parse(JSON.stringify(data));
+let firebaseWriteQueue=Promise.resolve(),pendingFirebaseWrites=0;
+window.addEventListener('beforeunload',event=>{if(pendingFirebaseWrites){event.preventDefault();event.returnValue=''}});
+function queueFirebaseDataWrite(data){
+  const payload=toFirebasePayload(data);
+  const write=firebaseWriteQueue.then(()=>set(dataRef,payload));
+  pendingFirebaseWrites++;
+  firebaseWriteQueue=write.catch(()=>{});
+  return write.finally(()=>{pendingFirebaseWrites--});
+}
 let stopScoreHistory=null;
 
 window.scoreHistoryData={};
@@ -2017,10 +2026,10 @@ window.deleteFieldEvidence=async(matchIndex,key)=>{
  onValue(wallRef,s=>{if(s.exists()){let cfg=s.val();if(cfg.image&&typeof cfg.opacity==='number'){wallCfg={image:cfg.image,opacity:Math.max(0,Math.min(1,cfg.opacity))};applyWallpaper();try{localStorage.setItem('liga678-wallpaper',JSON.stringify(wallCfg))}catch(e){}if(document.getElementById('wallOpacity')){document.getElementById('wallOpacity').value=Math.round(wallCfg.opacity*100);document.getElementById('wallPct').textContent=Math.round(wallCfg.opacity*100)+'%'}}}},e=>console.warn('Wallpaper sync error',e));
  window.firebaseLogin=async()=>{try{await signInWithEmailAndPassword(auth,document.getElementById('adminemail').value.trim(),document.getElementById('adminpass').value);document.getElementById('authstatus').textContent='Login berhasil';}catch(e){document.getElementById('authstatus').textContent='Login gagal: '+e.message}};
  window.firebaseLogout=async()=>{try{await signOut(auth);document.getElementById('authstatus').textContent='Logout';}catch(e){document.getElementById('authstatus').textContent=e.message}};
- window.cloudSave=async data=>{if(suppress)return;if(!auth.currentUser||auth.currentUser.uid!==adminUid){setFirebaseStatus('Perubahan lokal saja · admin belum login');return;}try{await set(dataRef,toFirebasePayload(data));setFirebaseStatus('Online · data tersimpan')}catch(e){setFirebaseStatus('Gagal menyimpan: '+e.message)}};
-window.createNewCompetitionCloud=async data=>{if(auth.currentUser?.uid!==adminUid)throw new Error('Hanya Admin yang dapat membuat kompetisi baru.');await set(dataRef,toFirebasePayload(data));return true};
+ window.cloudSave=async data=>{if(suppress)return false;if(!auth.currentUser||auth.currentUser.uid!==adminUid){setFirebaseStatus('Perubahan lokal saja · admin belum login');return false;}setFirebaseStatus('Menyimpan ke Firebase…');try{await queueFirebaseDataWrite(data);if(!pendingFirebaseWrites)setFirebaseStatus('Online · data tersimpan');return true}catch(e){if(!pendingFirebaseWrites)setFirebaseStatus('Gagal menyimpan: '+e.message);return false}};
+window.createNewCompetitionCloud=async data=>{if(auth.currentUser?.uid!==adminUid)throw new Error('Hanya Admin yang dapat membuat kompetisi baru.');setFirebaseStatus('Menyimpan kompetisi ke Firebase…');try{await queueFirebaseDataWrite(data);if(!pendingFirebaseWrites)setFirebaseStatus('Online · data tersimpan');return true}catch(error){if(!pendingFirebaseWrites)setFirebaseStatus('Gagal menyimpan: '+error.message);throw error}};
  const snap=await get(dataRef);if(snap.exists()){const cloudData=snap.val();window.cloudApply(cloudData);setFirebaseStatus(Array.isArray(cloudData?.players)&&Array.isArray(cloudData?.matches)?'Data cloud dimuat':'Data cloud tidak lengkap · memakai daftar lokal')}else setFirebaseStatus('Database kosong · login admin untuk mengunggah data awal');
- onValue(dataRef,s=>{if(s.exists()){const cloudData=s.val();suppress=true;window.cloudApply(cloudData);suppress=false;setFirebaseStatus(Array.isArray(cloudData?.players)&&Array.isArray(cloudData?.matches)?'Online · tersinkron':'Data cloud tidak lengkap · memakai daftar lokal')}},e=>setFirebaseStatus('Koneksi error: '+e.message));
+ onValue(dataRef,s=>{if(s.exists()){const cloudData=s.val();suppress=true;window.cloudApply(cloudData);suppress=false;if(!pendingFirebaseWrites)setFirebaseStatus(Array.isArray(cloudData?.players)&&Array.isArray(cloudData?.matches)?'Online · tersinkron':'Data cloud tidak lengkap · memakai daftar lokal')}},e=>setFirebaseStatus('Koneksi error: '+e.message));
  onAuthStateChanged(auth,async user=>{
   if(user){
     document.getElementById('authstatus').textContent=
@@ -2029,7 +2038,7 @@ window.createNewCompetitionCloud=async data=>{if(auth.currentUser?.uid!==adminUi
     if(user.uid===adminUid){
       const check=await get(dataRef);
       if(!check.exists()){
-        await set(dataRef,window.getLigaState());
+        await queueFirebaseDataWrite(window.getLigaState());
       }
 
       window.adminHistoryAccess=true;
