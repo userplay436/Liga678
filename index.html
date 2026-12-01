@@ -264,6 +264,17 @@ table{min-width:620px}#tv{padding:12px}#tv .tvhead{align-items:flex-start;gap:8p
  #uScoreRows button{padding:7px 8px;font-size:11px}
  .umpire-actions button{flex:0 0 auto}
 }
+@media(min-width:1000px){
+ #umpireRoot.umpire-page{width:min(100%,1440px)!important;padding:clamp(24px,3vw,48px)!important}
+ #umpireRoot .umpire-title{margin:clamp(24px,3vw,40px) 0 clamp(28px,3vw,42px);font-size:clamp(48px,5vw,76px);letter-spacing:clamp(3px,.4vw,7px)}
+ #umpireRoot .card{padding:clamp(20px,1.8vw,30px)}
+ #umpireRoot #uPanel[style*="display: block"]{display:grid!important;grid-template-columns:minmax(0,1.35fr) minmax(360px,.9fr);gap:18px;align-items:start}
+ #umpireRoot #uPanel>.umpire-match-card{grid-column:1/-1}
+ #umpireRoot #uPanel>.umpire-saved-card{grid-column:2}
+ #umpireRoot #uPanel>.umpire-input-card{grid-column:1}
+ #umpireRoot #uPanel>.umpire-evidence-card{grid-column:2}
+ #umpireRoot #uPanel>.card{margin-bottom:0}
+}
 
 </style>
 <script>if(new URLSearchParams(location.search).get('view')==='umpire')document.documentElement.classList.add('umpire-mode')</script>
