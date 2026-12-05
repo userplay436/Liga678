@@ -359,6 +359,7 @@ function distributeDailyQuota(total,ids){
   return Object.fromEntries(ids.map((id,index)=>[id,base+(index<extra?1:0)]));
 }
 function localDateISO(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
+function localClockTime(d){return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
 function formatDateWithDay(value){if(!value||value==='Belum dijadwalkan')return value||'—';const parts=/^(\d{4})-(\d{2})-(\d{2})$/.exec(value);if(!parts)return value;const date=new Date(Number(parts[1]),Number(parts[2])-1,Number(parts[3]));if(date.getFullYear()!==Number(parts[1])||date.getMonth()!==Number(parts[2])-1||date.getDate()!==Number(parts[3]))return value;return `${date.toLocaleDateString('id-ID',{weekday:'long'})}, ${date.toLocaleDateString('id-ID',{day:'numeric',month:'long',year:'numeric'})}`}
 function formatDateTimeWithDay(value){return new Date(value).toLocaleString('id-ID',{weekday:'long',day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'})}
 function clockMinutes(value){const [hours,minutes]=String(value||'').split(':').map(Number);return hours*60+minutes}
@@ -664,10 +665,12 @@ function currentScheduleSettings(){
   return {durationMinutes:Number(saved.durationMinutes)||DEFAULT_SCHEDULE_SETTINGS.durationMinutes,matchesPerDay,courtCount,perCategory,order:['alternating','A-first','B-first','category-order'].includes(saved.order)?saved.order:DEFAULT_SCHEDULE_SETTINGS.order,startTime:/^([01]\d|2[0-3]):[0-5]\d$/.test(saved.startTime||'')?saved.startTime:DEFAULT_SCHEDULE_SETTINGS.startTime,endTime:/^([01]\d|2[0-3]):[0-5]\d$/.test(saved.endTime||'')?saved.endTime:DEFAULT_SCHEDULE_SETTINGS.endTime,playDays:playDays.length?playDays:DEFAULT_SCHEDULE_SETTINGS.playDays.slice(),startDate,endDate};
 }
 function currentTournamentSettings(){const saved=state?.tournamentSettings||{};return {format:['round-robin','single-elimination','groups-knockout'].includes(saved.format)?saved.format:DEFAULT_TOURNAMENT_SETTINGS.format,bestOf:[3,5,7].includes(Number(saved.bestOf))?Number(saved.bestOf):DEFAULT_TOURNAMENT_SETTINGS.bestOf,groupSize:Math.max(2,Math.min(8,Number(saved.groupSize)||DEFAULT_TOURNAMENT_SETTINGS.groupSize)),qualifiersPerGroup:Math.max(1,Math.min(7,Number(saved.qualifiersPerGroup)||DEFAULT_TOURNAMENT_SETTINGS.qualifiersPerGroup)),groups:saved.groups||{},bracketSlots:saved.bracketSlots||{},bracketDrawFinalized:saved.bracketDrawFinalized||{}}}
-function autoScheduleMatches(matches,settings=DEFAULT_SCHEDULE_SETTINGS,idSeed=0){
+function autoScheduleMatches(matches,settings=DEFAULT_SCHEDULE_SETTINGS,idSeed=0,{pinnedMatchIds=[],notBefore=null}={}){
   const categories=[...new Set([...Object.keys(settings.perCategory||{}),...matches.map(match=>match.cat)])];
-  const {lockedMatches,reschedulableMatches}=window.Liga678ScheduleRules.partitionScheduleMatches(matches,outcome);
-  const queues=Object.fromEntries(categories.map(category=>[category,reschedulableMatches.filter(match=>match.cat===category)]));
+  const pinned=new Set(pinnedMatchIds);
+  const {lockedMatches:fixedMatches,reschedulableMatches}=window.Liga678ScheduleRules.partitionScheduleMatches(matches,outcome);
+  const lockedMatches=fixedMatches.concat(matches.filter(match=>pinned.has(match.id)&&!fixedMatches.includes(match)));
+  const queues=Object.fromEntries(categories.map(category=>[category,reschedulableMatches.filter(match=>!pinned.has(match.id)&&match.cat===category)]));
   let nextId=Math.max(idSeed,...matches.map(match=>Number(String(match.id||'').replace(/\D/g,''))||0));
   for(const match of matches){if(!match.id){nextId++;match.id='M'+String(nextId).padStart(3,'0')}}
   const dates=window.Liga678ScheduleRules.buildPlayingDates(settings.startDate||DEFAULT_SCHEDULE_SETTINGS.startDate,settings.endDate||DEFAULT_SCHEDULE_SETTINGS.endDate,settings.playDays||DEFAULT_SCHEDULE_SETTINGS.playDays);
@@ -729,6 +732,9 @@ function autoScheduleMatches(matches,settings=DEFAULT_SCHEDULE_SETTINGS,idSeed=0
         const absoluteStart=windowStart+nextSlot*settings.durationMinutes;
         const matchDate=window.Liga678ScheduleRules.scheduledDateAtOffset(dateISO,absoluteStart);
         const start=String(Math.floor(absoluteStart/60)%24).padStart(2,'0')+':'+String(absoluteStart%60).padStart(2,'0');
+        const [year,month,day]=matchDate.split('-').map(Number);
+        const [hour,minute]=start.split(':').map(Number);
+        if(Number.isFinite(notBefore)&&new Date(year,month-1,day,hour,minute).getTime()<=notBefore){nextSlot++;continue}
         const assignments=[],deferredAtSlot=[];
         for(const match of pendingBlock){
           const busyMatches=lockedMatches.concat(assignments.map(assignment=>({...assignment.match,date:matchDate,start,court:assignment.court})));
@@ -758,6 +764,10 @@ function autoScheduleMatches(matches,settings=DEFAULT_SCHEDULE_SETTINGS,idSeed=0
   }
   for(const match of categories.flatMap(category=>queues[category])){match.date='Belum dijadwalkan';match.start='';match.end='';match.court=''}
   return matches;
+}
+function autoScheduleMatchesWithinDay(matches,dateISO,notBefore,idSeed=0,additionalPinnedIds=[]){
+  const plan=window.Liga678ScheduleRules.planSameDaySchedule(matches,dateISO,currentScheduleSettings(),outcome,notBefore,additionalPinnedIds);
+  return autoScheduleMatches(matches,plan.settings,idSeed,{pinnedMatchIds:plan.pinnedMatchIds,notBefore});
 }
 function makeState(){let players=[];for(let c in cats)for(let i=1;i<=cats[c];i++)players.push({id:c+i.toString().padStart(2,'0'),cat:c,name:`Peserta ${c}${i.toString().padStart(2,'0')}`});
 const categories=Object.keys(cats);let matches=[];for(let c in cats){rr(players.filter(p=>p.cat===c).map(p=>p.id)).forEach((pairs,r)=>pairs.forEach(pair=>matches.push({cat:c,round:r+1,p1:pair[0],p2:pair[1],sets:[],status:'scheduled',id:''})));}
@@ -1274,7 +1284,7 @@ function settingsPage(){
 
     <div class="card">
       <h2>Pengaturan Jadwal Otomatis</h2>
-      <p class="muted">Pilih hari dan rentang tanggal jadwal. Pertandingan dapat berlangsung paralel di Meja berbeda tanpa menjadwalkan peserta yang sama bersamaan. Jika jam selesai lebih awal dari jam mulai, jadwal berlanjut ke hari berikutnya dan tanggal setiap pertandingan diperbarui.</p>
+      <p class="muted">Pilih hari dan rentang tanggal jadwal. Pertandingan dapat berlangsung paralel di Meja berbeda tanpa menjadwalkan peserta yang sama bersamaan. Saat skor akhir disimpan, waktu aktual dicatat dan jadwal yang belum dimainkan pada tanggal itu disusun ulang. Jika slot hari itu habis, jam selesai diperpanjang khusus tanggal tersebut; jadwal tanggal lain tetap. Benturan jadwal manual juga menggeser pertandingan yang belum dimainkan pada tanggal yang sama. Pertandingan selesai atau terkunci tidak berubah.</p>
       <div class="row">
         <label>Tanggal mulai jadwal <input id="scheduleStartDate" type="date" required value="${scheduleSettings.startDate}"></label>
         <label>Tanggal akhir jadwal <input id="scheduleEndDate" type="date" required value="${scheduleSettings.endDate}"></label>
@@ -1754,11 +1764,16 @@ function drawPosterBackground(ctx,height,type,palette,backgroundImage,background
   ctx.save();ctx.strokeStyle='rgba(24,34,48,.045)';ctx.lineWidth=1;
   for(let x=-height;x<POSTER_WIDTH;x+=38){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x+height,height);ctx.stroke()}
   ctx.restore();
-  ctx.fillStyle=palette.primary;ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(POSTER_WIDTH,0);ctx.lineTo(POSTER_WIDTH,175);ctx.lineTo(565,232);ctx.lineTo(0,232);ctx.closePath();ctx.fill();
-  ctx.fillStyle=palette.secondary;ctx.beginPath();
-  if(type==='ranking'){ctx.moveTo(0,207);ctx.lineTo(178,207);ctx.lineTo(145,225);ctx.lineTo(0,225)}
-  else{ctx.moveTo(POSTER_WIDTH,207);ctx.lineTo(POSTER_WIDTH-178,207);ctx.lineTo(POSTER_WIDTH-145,225);ctx.lineTo(POSTER_WIDTH,225)}
-  ctx.closePath();ctx.fill();
+  const headerGradient=ctx.createLinearGradient(0,0,POSTER_WIDTH,232);
+  headerGradient.addColorStop(0,palette.dark);headerGradient.addColorStop(.52,palette.primary);headerGradient.addColorStop(1,palette.dark);
+  ctx.fillStyle=headerGradient;ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(POSTER_WIDTH,0);ctx.lineTo(POSTER_WIDTH,175);ctx.lineTo(565,232);ctx.lineTo(0,232);ctx.closePath();ctx.fill();
+  ctx.save();ctx.globalAlpha=.09;ctx.fillStyle='#fff';
+  ctx.beginPath();ctx.moveTo(POSTER_WIDTH*.72,0);ctx.lineTo(POSTER_WIDTH,0);ctx.lineTo(POSTER_WIDTH,166);ctx.lineTo(POSTER_WIDTH*.88,192);ctx.closePath();ctx.fill();
+  ctx.globalAlpha=.12;ctx.strokeStyle='#fff';ctx.lineWidth=1;
+  for(let index=0;index<4;index++){
+    ctx.beginPath();ctx.arc(POSTER_WIDTH-44-index*24,42+index%2*22,3,0,Math.PI*2);ctx.stroke();
+  }
+  ctx.restore();
   ctx.fillStyle=palette.dark;ctx.fillRect(0,height-70,POSTER_WIDTH,70);
   ctx.fillStyle=palette.primary;ctx.beginPath();ctx.moveTo(0,height-70);ctx.lineTo(210,height-70);ctx.lineTo(150,height-58);ctx.lineTo(0,height-58);ctx.closePath();ctx.fill();
 }
@@ -1766,16 +1781,32 @@ function drawPosterHeader(ctx,headline,subline,info,palette,logo,showLogo,logoSi
   let brandX=40;
   if(logo&&showLogo){
     const size=Math.max(24,Math.min(80,Number(logoSize)||58));
-    drawPosterImageContain(ctx,logo,35,22,size,size);brandX=35+size+15;
+    const tileSize=size+16;
+    posterRoundedRect(ctx,30,16,tileSize,tileSize,14);
+    ctx.fillStyle='rgba(255,255,255,.12)';ctx.fill();
+    ctx.strokeStyle='rgba(255,255,255,.24)';ctx.lineWidth=1;ctx.stroke();
+    drawPosterImageContain(ctx,logo,38,24,size,size);brandX=30+tileSize+18;
   }
-  ctx.textAlign='left';ctx.fillStyle='rgba(255,255,255,.95)';
-  posterFitText(ctx,competitionTitle().toLocaleUpperCase('id-ID'),brandX,48,POSTER_WIDTH-brandX-40,22,800);
+  ctx.textAlign='left';ctx.fillStyle='rgba(255,255,255,.96)';
+  posterFitText(ctx,competitionTitle().toLocaleUpperCase('id-ID'),brandX,48,POSTER_WIDTH-brandX-42,20,800);
+  ctx.fillStyle=palette.secondary;ctx.fillRect(brandX,61,42,3);
   ctx.textAlign='center';ctx.fillStyle='#fff';
-  posterFitText(ctx,headline,POSTER_WIDTH/2,112,POSTER_WIDTH-72,49,900);
-  ctx.fillStyle=palette.secondary;
-  posterFitText(ctx,subline.toLocaleUpperCase('id-ID'),POSTER_WIDTH/2,154,POSTER_WIDTH-76,23,800);
-  if(info){ctx.fillStyle='rgba(255,255,255,.92)';posterFitText(ctx,info,POSTER_WIDTH/2,188,POSTER_WIDTH-90,17,700)}
-  ctx.fillStyle='rgba(255,255,255,.48)';ctx.fillRect(40,207,POSTER_WIDTH-80,2);
+  ctx.save();ctx.shadowColor='rgba(0,0,0,.24)';ctx.shadowBlur=10;ctx.shadowOffsetY=2;
+  posterFitText(ctx,headline,POSTER_WIDTH/2,124,POSTER_WIDTH-72,42,900);
+  ctx.restore();
+  const periodText=subline.toLocaleUpperCase('id-ID');
+  ctx.font='800 16px Arial,sans-serif';
+  const pillWidth=Math.min(POSTER_WIDTH-120,Math.max(230,ctx.measureText(periodText).width+44));
+  posterRoundedRect(ctx,(POSTER_WIDTH-pillWidth)/2,138,pillWidth,32,16);
+  ctx.fillStyle=palette.secondary;ctx.fill();
+  ctx.fillStyle=palette.dark;
+  posterFitText(ctx,periodText,POSTER_WIDTH/2,159,pillWidth-32,16,800);
+  if(info){
+    ctx.fillStyle='rgba(255,255,255,.84)';
+    posterFitText(ctx,info.toLocaleUpperCase('id-ID'),POSTER_WIDTH/2,198,POSTER_WIDTH-90,13,700);
+  }
+  ctx.fillStyle='rgba(255,255,255,.18)';ctx.fillRect(40,217,POSTER_WIDTH-80,1);
+  ctx.fillStyle=palette.secondary;ctx.fillRect(40,215,72,3);
   ctx.textAlign='left';
 }
 function drawPosterFooter(ctx,height,label,palette){
@@ -2291,15 +2322,44 @@ async function saveScore(id){
     if(!window.cloudScoreUpdate)
       throw new Error('Fungsi Riwayat belum tersedia.');
 
-    await window.cloudScoreUpdate(id,oldSets,ss,newStatus,'save');
+    const scoreTimestamp=Date.now();
+    const newlyCompleted=hasWinner&&!outcome(m);
+    let updatedMatches=null,scheduleUpdates=[];
+    if(newlyCompleted){
+      const actualTime=new Date(scoreTimestamp);
+      const updated=state.matches.map(match=>({...match}));
+      const completed=updated.find(match=>match.id===id);
+      completed.sets=ss;
+      completed.status=newStatus;
+      completed.scoreUpdatedAt=scoreTimestamp;
+      completed.date=localDateISO(actualTime);
+      completed.start=localClockTime(actualTime);
+      completed.end=completed.start;
+      const idSeed=updated.reduce((maximum,match)=>Math.max(maximum,Number(String(match.id||'').replace(/\D/g,''))||0),0);
+      updatedMatches=autoScheduleMatchesWithinDay(updated,completed.date,scoreTimestamp,idSeed,[id]);
+      scheduleUpdates=updatedMatches.filter(match=>match.id===id).concat(updatedMatches.filter(match=>{
+        const previous=state.matches.find(item=>item.id===match.id);
+        return previous&&['date','start','end','court'].some(field=>String(previous[field]??'')!==String(match[field]??''));
+      })).filter((match,index,array)=>array.findIndex(item=>item.id===match.id)===index)
+        .map(match=>({id:match.id,date:match.date,start:match.start,end:match.end,court:match.court??'',scheduleUpdatedAt:scoreTimestamp}));
+      for(const schedule of scheduleUpdates){
+        const match=updatedMatches.find(item=>item.id===schedule.id);
+        match.scheduleUpdatedAt=scoreTimestamp;
+      }
+    }
 
-    m.sets=ss;
-    m.status=newStatus;
+    await window.cloudScoreUpdate(id,oldSets,ss,newStatus,'save',{scoreTimestamp,scheduleUpdates});
+    if(updatedMatches)state.matches=updatedMatches;
+    else{
+      m.sets=ss;
+      m.status=newStatus;
+      m.scoreUpdatedAt=scoreTimestamp;
+    }
     resolveTournamentBrackets(state);
     if(window.adminHistoryAccess)save();
     else persistLocalState();
     render();
-    alert('Skor berHasil disimpan dan riwayat perubahan tercatat.');
+    alert(newlyCompleted?'Skor berhasil disimpan. Jadwal pertandingan berikutnya disesuaikan dengan waktu input skor.':'Skor berhasil disimpan dan riwayat perubahan tercatat.');
   }catch(e){
     alert('Gagal menyimpan skor: '+e.message);
   }
@@ -2318,16 +2378,40 @@ async function resetScore(id){
     if(!window.cloudScoreUpdate)
       throw new Error('Fungsi Riwayat belum tersedia.');
 
-    await window.cloudScoreUpdate(id,oldSets,[],'scheduled','reset');
+    const scoreTimestamp=Date.now();
+    const shouldReschedule=m.status==='completed'&&m.scheduleLocked!==true;
+    let updatedMatches=null,scheduleUpdates=[];
+    if(shouldReschedule){
+      const updated=state.matches.map(match=>({...match}));
+      const resetMatch=updated.find(match=>match.id===id);
+      resetMatch.sets=[];
+      resetMatch.status='scheduled';
+      resetMatch.scoreUpdatedAt=scoreTimestamp;
+      const idSeed=updated.reduce((maximum,match)=>Math.max(maximum,Number(String(match.id||'').replace(/\D/g,''))||0),0);
+      updatedMatches=autoScheduleMatchesWithinDay(updated,resetMatch.date,scoreTimestamp,idSeed);
+      scheduleUpdates=updatedMatches.filter(match=>{
+        const previous=state.matches.find(item=>item.id===match.id);
+        return match.id===id||previous&&['date','start','end','court'].some(field=>String(previous[field]??'')!==String(match[field]??''));
+      }).map(match=>({id:match.id,date:match.date,start:match.start,end:match.end,court:match.court??'',scheduleUpdatedAt:scoreTimestamp}));
+      for(const schedule of scheduleUpdates){
+        const match=updatedMatches.find(item=>item.id===schedule.id);
+        match.scheduleUpdatedAt=scoreTimestamp;
+      }
+    }
 
-    m.sets=[];
-    m.status='scheduled';
+    await window.cloudScoreUpdate(id,oldSets,[],'scheduled','reset',{scoreTimestamp,scheduleUpdates});
+    if(updatedMatches)state.matches=updatedMatches;
+    else{
+      m.sets=[];
+      m.status='scheduled';
+      m.scoreUpdatedAt=scoreTimestamp;
+    }
     resolveTournamentBrackets(state);
     if(window.adminHistoryAccess)save();
     else persistLocalState();
     render();
 
-    alert('Skor berHasil direset dan riwayat perubahan tercatat.');
+    alert(shouldReschedule?'Skor berhasil direset dan jadwal disusun ulang.':'Skor berhasil direset dan riwayat perubahan tercatat.');
   }catch(e){
     alert('Gagal mereset skor: '+e.message);
   }
@@ -2856,14 +2940,6 @@ function exportTVPDF(){
 function closeTV(){if(isTVMode())return;document.getElementById('tv').classList.remove('show')}
 function toggleTVBlock(){state.tvBlocked=!state.tvBlocked;save();render();alert(state.tvBlocked?'Tampilan TV peserta diblokir.':'Tampilan TV peserta dibuka kembali.')}
 function randomizeIDs(){if(!confirm('Acak ID peserta dalam kategori masing-masing? Referensi ID di jadwal dan penempatan bye akan ikut diperbarui.'))return;for(const c of categoryIds()){const players=state.players.filter(player=>player.cat===c),ids=players.map(player=>player.id),shuffled=ids.slice();for(let i=shuffled.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[shuffled[i],shuffled[j]]=[shuffled[j],shuffled[i]]}const map={};players.forEach((player,index)=>map[player.id]=shuffled[index]);players.forEach(player=>player.id=map[player.id]);state.matches.forEach(match=>{if(match.cat===c){match.p1=map[match.p1]||match.p1;match.p2=map[match.p2]||match.p2;if(match.source1?.type==='player')match.source1.id=map[match.source1.id]||match.source1.id;if(match.source2?.type==='player')match.source2.id=map[match.source2.id]||match.source2.id}});for(const source of state.tournamentSettings?.bracketSlots?.[c]||[])if(source.type==='player')source.id=map[source.id]||source.id;for(const idsInGroup of Object.values(state.tournamentSettings?.groups?.[c]||{}))for(let index=0;index<idsInGroup.length;index++)idsInGroup[index]=map[idsInGroup[index]]||idsInGroup[index]}resolveTournamentBrackets(state);save();render();alert('Pengundian ID selesai. Jadwal dan data peserta telah disinkronkan.')}
-function findCourtScheduleConflict(matchId,date,start,court){
-  if(!court)return null;
-  const duration=currentScheduleSettings().durationMinutes;
-  return state.matches.find(other=>{
-    if(other.id===matchId||Number(other.court)!==court||!other.start)return false;
-    return window.Liga678ScheduleRules.scheduleIntervalsOverlap(date,start,duration,other.date,other.start,duration);
-  })||null;
-}
 async function saveSchedule(id){
   if(!requireTabEdit('jadwal'))return;
   const m=state.matches.find(x=>x.id===id);
@@ -2873,18 +2949,94 @@ async function saveSchedule(id){
   const court=rawCourt===''?'':Number(rawCourt),courtCount=currentScheduleSettings().courtCount;
   if(!date||!start)return alert('Tanggal dan jam harus diisi.');
   if(court!==''&&(!Number.isInteger(court)||court<1||court>courtCount))return alert(`Meja harus dipilih antara 1–${courtCount}, atau pilih Belum dipilih.`);
-  const conflict=findCourtScheduleConflict(id,date,start,court);
-  if(conflict)return alert(`${courtLabel(conflict)} sudah dipakai ${conflict.id} pada waktu yang bertabrakan. Pilih meja atau waktu lain.`);
-  if(!window.adminHistoryAccess){
-    try{
-      if(!window.cloudScheduleUpdate)throw new Error('Layanan Firebase jadwal belum siap.');
-      await window.cloudScheduleUpdate(id,date,start,court);
-    }catch(error){alert('Jadwal gagal disimpan: '+error.message);return}
+  const duration=currentScheduleSettings().durationMinutes;
+  const lockedMatches=state.matches.filter(match=>match.id!==id&&window.Liga678ScheduleRules.isScheduleLocked(match,Boolean(outcome(match))));
+  const edited={...m,date,start,court,end:String(Math.floor((clockMinutes(start)+duration)/60)%24).padStart(2,'0')+':'+String((clockMinutes(start)+duration)%60).padStart(2,'0')};
+  if(window.Liga678ScheduleRules.hasScheduleConflict(edited,date,start,duration,court,lockedMatches)){
+    return alert('Jadwal berbenturan dengan pertandingan yang sudah selesai atau dikunci. Pilih waktu/meja lain.');
   }
-  m.date=date;m.start=start;m.court=court;
-  if(window.adminHistoryAccess)save();
-  else persistLocalState();
-  render();alert('Jadwal berhasil diperbarui.');
+  const previousMatches=state.matches;
+  const updated=state.matches.map(match=>match.id===id?edited:{...match});
+  const idSeed=updated.reduce((maximum,match)=>Math.max(maximum,Number(String(match.id||'').replace(/\D/g,''))||0),0);
+  const displacedIds=new Set(state.matches.filter(match=>match.id!==id&&!window.Liga678ScheduleRules.isScheduleLocked(match,Boolean(outcome(match)))&&window.Liga678ScheduleRules.hasScheduleConflict(match,date,start,duration,court,[edited])).map(match=>match.id));
+  const [year,month,day]=date.split('-').map(Number),[hour,minute]=start.split(':').map(Number);
+  const notBefore=Math.max(Date.now(),new Date(year,month-1,day,hour,minute).getTime()-1);
+  const pinnedMatchIds=state.matches.filter(match=>!displacedIds.has(match.id)).map(match=>match.id);
+  state.matches=autoScheduleMatchesWithinDay(updated,date,notBefore,idSeed,pinnedMatchIds);
+  const scheduleUpdatedAt=Date.now();
+  const scheduleUpdates=state.matches.filter(match=>{
+    const previous=previousMatches.find(item=>item.id===match.id);
+    return previous&&['date','start','end','court'].some(field=>String(previous[field]??'')!==String(match[field]??''));
+  }).map(match=>({id:match.id,date:match.date,start:match.start,end:match.end,court:match.court??'',scheduleUpdatedAt}));
+  if(!scheduleUpdates.length){
+    state.matches=previousMatches;
+    render();
+    alert('Jadwal tidak mengalami perubahan.');
+    return;
+  }
+  for(const schedule of scheduleUpdates){
+    const match=state.matches.find(item=>item.id===schedule.id);
+    match.scheduleUpdatedAt=scheduleUpdatedAt;
+  }
+  try{
+    if(!window.cloudScheduleUpdate)throw new Error('Layanan Firebase jadwal belum siap.');
+    await window.cloudScheduleUpdate(id,date,start,court,scheduleUpdates);
+    persistLocalState();
+    render();alert('Jadwal berhasil diperbarui. Pertandingan lain yang belum dimainkan digeser bila diperlukan.');
+  }catch(error){
+    state.matches=previousMatches;
+    persistLocalState();
+    render();
+    alert('Jadwal gagal disimpan: '+error.message);
+  }
+}
+function scheduledMatchEndTimestamp(match,durationMinutes){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(match?.date||'')||!/^([01]\d|2[0-3]):[0-5]\d$/.test(match?.start||''))return null;
+  const [year,month,day]=match.date.split('-').map(Number),startMinutes=clockMinutes(match.start);
+  const savedEnd=/^([01]\d|2[0-3]):[0-5]\d$/.test(match.end||'')?clockMinutes(match.end):startMinutes+durationMinutes;
+  const endMinutes=savedEnd===startMinutes?startMinutes+durationMinutes:savedEnd;
+  const endDate=new Date(year,month-1,day);
+  if(endMinutes>=1440)endDate.setDate(endDate.getDate()+Math.floor(endMinutes/1440));
+  const endClock=endMinutes%1440;
+  if(endMinutes<1440&&endClock<startMinutes)endDate.setDate(endDate.getDate()+1);
+  return new Date(endDate.getFullYear(),endDate.getMonth(),endDate.getDate(),Math.floor(endClock/60),endClock%60).getTime();
+}
+let automaticRescheduleRunning=false;
+async function rescheduleExpiredMatches(){
+  if(automaticRescheduleRunning||isTVMode()||(!canEditTab('jadwal')&&!canEditTab('skor'))||!window.cloudScheduleUpdate)return;
+  const now=Date.now(),duration=currentScheduleSettings().durationMinutes,today=localDateISO(new Date(now));
+  const expired=state.matches.filter(match=>{
+    if(match.date!==today||outcome(match)||window.Liga678ScheduleRules.isScheduleLocked(match,false))return false;
+    const endTime=scheduledMatchEndTimestamp(match,duration);
+    return endTime!==null&&endTime<=now;
+  });
+  if(!expired.length)return;
+  automaticRescheduleRunning=true;
+  const previousMatches=state.matches;
+  try{
+    const updated=state.matches.map(match=>({...match}));
+    const idSeed=updated.reduce((maximum,match)=>Math.max(maximum,Number(String(match.id||'').replace(/\D/g,''))||0),0);
+    state.matches=autoScheduleMatchesWithinDay(updated,today,now,idSeed);
+    const scheduleUpdatedAt=Date.now();
+    const scheduleUpdates=state.matches.filter(match=>{
+      const previous=previousMatches.find(item=>item.id===match.id);
+      return previous&&['date','start','end','court'].some(field=>String(previous[field]??'')!==String(match[field]??''));
+    }).map(match=>({id:match.id,date:match.date,start:match.start,end:match.end,court:match.court??'',scheduleUpdatedAt}));
+    if(!scheduleUpdates.length){state.matches=previousMatches;return}
+    for(const schedule of scheduleUpdates){
+      const match=state.matches.find(item=>item.id===schedule.id);
+      match.scheduleUpdatedAt=scheduleUpdatedAt;
+    }
+    await window.cloudScheduleUpdate(scheduleUpdates[0].id,scheduleUpdates[0].date,scheduleUpdates[0].start,scheduleUpdates[0].court,scheduleUpdates);
+    persistLocalState();
+    render();
+  }catch(error){
+    state.matches=previousMatches;
+    persistLocalState();
+    setFirebaseStatus('Gagal menggeser jadwal pertandingan yang terlewat: '+error.message);
+  }finally{
+    automaticRescheduleRunning=false;
+  }
 }
 async function toggleScheduleLock(id){
   if(!window.adminHistoryAccess){alert('Hanya Admin yang dapat mengunci atau membuka kunci jadwal.');return}
@@ -3066,6 +3218,8 @@ window.addEventListener('resize',updateAdminNavOffset);
 
 load();
 applyCompetitionTitle();
+window.setTimeout(()=>{rescheduleExpiredMatches()},10000);
+window.setInterval(()=>{rescheduleExpiredMatches()},60000);
 
 if(isTVMode()){
   nav();
@@ -3343,7 +3497,7 @@ window.dashboardHistoryData={};
 window.dashboardHistoryStatus='';
 window.adminHistoryAccess=false;
 window.fieldEvidenceStatus='Memuat bukti foto…';
-window.cloudScoreUpdate = async (matchId, oldSets, newSets, newStatus, action) => {
+window.cloudScoreUpdate = async (matchId, oldSets, newSets, newStatus, action, options={}) => {
   const user = auth.currentUser;
 
   if (!user || (user.uid !== adminUid && window.canEditTab?.('skor')!==true)) {
@@ -3359,7 +3513,26 @@ window.cloudScoreUpdate = async (matchId, oldSets, newSets, newStatus, action) =
   const match=league.matches[idx];
 
   const historyKey = push(ref(db, 'liga678/scoreHistory')).key;
-  const now = Date.now();
+  const now = Number.isFinite(options.scoreTimestamp)?options.scoreTimestamp:Date.now();
+  const scheduleUpdates=Array.isArray(options.scheduleUpdates)?options.scheduleUpdates:[];
+  const seenScheduleIds=new Set();
+  const courtCount=currentScheduleSettings().courtCount;
+  for(const scheduled of scheduleUpdates){
+    const scheduleIndex=league.matches.findIndex(item=>item.id===scheduled.id);
+    if(scheduleIndex<0||seenScheduleIds.has(scheduled.id))throw new Error('Daftar perubahan jadwal tidak valid.');
+    seenScheduleIds.add(scheduled.id);
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(scheduled.date)&&!(scheduled.date==='Belum dijadwalkan'&&scheduled.start===''&&scheduled.end==='')){
+      throw new Error(`Tanggal jadwal ${scheduled.id} tidak valid.`);
+    }
+    if(scheduled.start!==''&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(scheduled.start))throw new Error(`Jam mulai ${scheduled.id} tidak valid.`);
+    if(scheduled.end!==''&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(scheduled.end))throw new Error(`Jam selesai ${scheduled.id} tidak valid.`);
+    if(scheduled.court!==''&&(!Number.isInteger(Number(scheduled.court))||Number(scheduled.court)<1||Number(scheduled.court)>courtCount)){
+      throw new Error(`Meja ${scheduled.id} tidak valid.`);
+    }
+    if(scheduleIndex!==idx&&window.Liga678ScheduleRules.isScheduleLocked(league.matches[scheduleIndex],Boolean(outcome(league.matches[scheduleIndex])))){
+      throw new Error(`Jadwal ${scheduled.id} sudah selesai atau terkunci.`);
+    }
+  }
 
   const historyEntry = {
     matchId,
@@ -3390,46 +3563,68 @@ window.cloudScoreUpdate = async (matchId, oldSets, newSets, newStatus, action) =
   updates[`liga678/publicData/matches/${idx}/scoreUpdatedByLabel`] = 'Panitia';
   updates[`liga678/publicData/matches/${idx}/scoreFixtureVersion`] = Number(match.fixtureVersion)||0;
   updates[`liga678/scoreHistory/${historyKey}`] = historyEntry;
+  for(const scheduled of scheduleUpdates){
+    const scheduleIndex=league.matches.findIndex(item=>item.id===scheduled.id);
+    for(const field of ['date','start','end','court']){
+      updates[`liga678/data/matches/${scheduleIndex}/${field}`]=scheduled[field]??'';
+      updates[`liga678/publicData/matches/${scheduleIndex}/${field}`]=scheduled[field]??'';
+    }
+    updates[`liga678/data/matches/${scheduleIndex}/scheduleUpdatedAt`]=Number.isFinite(scheduled.scheduleUpdatedAt)?scheduled.scheduleUpdatedAt:now;
+    updates[`liga678/publicData/matches/${scheduleIndex}/scheduleUpdatedAt`]=Number.isFinite(scheduled.scheduleUpdatedAt)?scheduled.scheduleUpdatedAt:now;
+  }
 
   await update(ref(db), updates);
 
   return true;
 };
 
-window.cloudScheduleUpdate=async(matchId,date,start,court='')=>{
+window.cloudScheduleUpdate=async(matchId,date,start,court='',scheduleUpdates=[])=>{
   const user=auth.currentUser;
-  if(!user||(user.uid!==adminUid&&window.canEditTab?.('jadwal')!==true)){
-    throw new Error('UID ini tidak memiliki izin Edit pada tab jadwal.');
+  const canEditSchedule=window.canEditTab?.('jadwal')===true;
+  if(!user||(user.uid!==adminUid&&!canEditSchedule&&window.canEditTab?.('skor')!==true)){
+    throw new Error('UID ini tidak memiliki izin untuk memperbarui jadwal.');
   }
-  const matches=window.getLigaState()?.matches||[];
-  const index=matches.findIndex(match=>match.id===matchId);
-  if(index<0)throw new Error('Pertandingan tidak ditemukan.');
-  if(window.Liga678ScheduleRules.isScheduleLocked(matches[index],Boolean(outcome(matches[index])))){
-    throw new Error('Jadwal pertandingan yang sudah selesai atau sedang berlangsung tidak dapat diubah.');
-  }
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!/^\d{2}:\d{2}$/.test(start)){
-    throw new Error('Tanggal atau jam pertandingan tidak valid.');
-  }
+  const data=window.getLigaState(),matches=data?.matches||[];
+  const changes=scheduleUpdates.length?scheduleUpdates:[{id:matchId,date,start,end:'',court}];
   const courtCount=currentScheduleSettings().courtCount;
-  if(court!==''&&(!Number.isInteger(court)||court<1||court>courtCount)){
-    throw new Error(`Meja harus dipilih antara 1–${courtCount}, atau kosongkan pilihan meja.`);
+  const updates={},descriptions=[];
+  const seen=new Set();
+  const timestamp=Date.now();
+  for(const change of changes){
+    const index=matches.findIndex(match=>match.id===change.id);
+    if(index<0||seen.has(change.id))throw new Error('Daftar perubahan jadwal tidak valid.');
+    seen.add(change.id);
+    if(window.Liga678ScheduleRules.isScheduleLocked(matches[index],Boolean(outcome(matches[index])))){
+      throw new Error(`Jadwal ${change.id} sudah selesai atau terkunci.`);
+    }
+    const hasValidSlot=/^\d{4}-\d{2}-\d{2}$/.test(change.date)&&/^([01]\d|2[0-3]):[0-5]\d$/.test(change.start);
+    const isUnscheduled=change.date==='Belum dijadwalkan'&&change.start===''&&change.end==='';
+    if(!hasValidSlot&&!isUnscheduled){
+      throw new Error(`Tanggal atau jam pertandingan ${change.id} tidak valid.`);
+    }
+    if(change.end!==''&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(change.end))throw new Error(`Jam selesai ${change.id} tidak valid.`);
+    if(change.court!==''&&(!Number.isInteger(Number(change.court))||Number(change.court)<1||Number(change.court)>courtCount)){
+      throw new Error(`Meja ${change.id} harus dipilih antara 1–${courtCount}, atau kosongkan pilihan meja.`);
+    }
+    for(const field of ['date','start','end','court']){
+      updates[`liga678/data/matches/${index}/${field}`]=change[field]??'';
+      updates[`liga678/publicData/matches/${index}/${field}`]=change[field]??'';
+    }
+    updates[`liga678/data/matches/${index}/scheduleUpdatedAt`]=Number.isFinite(change.scheduleUpdatedAt)?change.scheduleUpdatedAt:timestamp;
+    updates[`liga678/publicData/matches/${index}/scheduleUpdatedAt`]=Number.isFinite(change.scheduleUpdatedAt)?change.scheduleUpdatedAt:timestamp;
+    descriptions.push(`${change.id} · ${change.date} ${change.start}`);
   }
-  if(matches[index].date===date&&matches[index].start===start&&String(matches[index].court??'')===String(court)){
+  if(!changes.length){
     setFirebaseStatus('Online · jadwal tidak berubah');
     return;
   }
   setFirebaseStatus('Menyimpan jadwal pertandingan…');
-  const historyEntry=makeDashboardHistoryRecord(window.getLigaState(),'Jadwal pertandingan diperbarui',['Jadwal'],`${matchId} · ${date} ${start} · ${court?`Meja ${court}`:'Meja belum dipilih'}`);
+  const historyEntry=canEditSchedule||user.uid===adminUid
+    ?makeDashboardHistoryRecord(data,'Jadwal pertandingan diperbarui',['Jadwal'],descriptions.join('; '))
+    :null;
   try{
-    await update(ref(db),{
-      [`liga678/data/matches/${index}/date`]:date,
-      [`liga678/data/matches/${index}/start`]:start,
-      [`liga678/data/matches/${index}/court`]:court,
-      [`liga678/publicData/matches/${index}/date`]:date,
-      [`liga678/publicData/matches/${index}/start`]:start,
-      [`liga678/publicData/matches/${index}/court`]:court,
-      [`liga678/dashboardHistory/${push(dashboardHistoryRef).key}`]:historyEntry
-    });
+    if(historyEntry)updates[`liga678/dashboardHistory/${push(dashboardHistoryRef).key}`]=historyEntry;
+    await update(ref(db),updates);
     setFirebaseStatus('Online · jadwal tersimpan');
   }catch(error){
     setFirebaseStatus('Gagal menyimpan jadwal: '+error.message);
