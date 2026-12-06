@@ -778,7 +778,7 @@ function createSameDaySchedulePlan(matches,dateISO,settings,completionCheck,notB
   const pinnedMatchIds=matches.filter(match=>!eligible.has(match.id)).map(match=>match.id);
   const startMinutes=clockMinutes(startTime),endMinutes=clockMinutes(endTime);
   const originalWindow=endMinutes>startMinutes?endMinutes-startMinutes:endMinutes+1440-startMinutes;
-  const maxSlotsForDay=Math.ceil((1440-startMinutes)/duration);
+  const maxSlotsForDay=Math.floor(1440/duration);
   let slotsBeforeNow=0;
   if(Number.isFinite(notBefore)){
     const anchor=new Date(notBefore),anchorDate=localDateISO(anchor);
@@ -937,7 +937,7 @@ async function saveCategoryTitles(){
 }
 
 async function saveScheduleSettings(){
-  if(!window.adminHistoryAccess){alert('Silakan login menggunakan akun Admin untuk mengatur jadwal.');return}
+  if(!requireTabEdit('jadwal'))return;
   const durationMinutes=Number(document.getElementById('scheduleDuration').value);
   const matchesPerDay=Number(document.getElementById('scheduleDailyTotal').value);
   const courtCount=Number(document.getElementById('scheduleCourtCount').value);
@@ -965,8 +965,8 @@ async function saveScheduleSettings(){
   rebuildSchedule(true);
   try{
     persistLocalState();
-    if(!window.cloudSave)throw new Error('Koneksi Firebase belum siap.');
-    if(!await window.cloudSave(state))throw new Error('Perubahan jadwal belum tersimpan ke Firebase.');
+    if(!window.cloudScheduleSettingsSave)throw new Error('Layanan penyimpanan pengaturan jadwal belum siap.');
+    if(!await window.cloudScheduleSettingsSave(state.scheduleSettings,state.matches,previousMatches,state.competitionId))throw new Error('Perubahan jadwal belum tersimpan ke Firebase.');
     const cloudStatus=document.getElementById('cloudstatus')?.textContent||'';
     if(cloudStatus.startsWith('Gagal'))throw new Error(cloudStatus);
     const unscheduled=state.matches.filter(match=>match.date==='Belum dijadwalkan').length;
@@ -1269,9 +1269,32 @@ async function deleteAccessRecord(uid){
     render();
   }
 }
-function settingsPage(){
+function scheduleSettingsPanel(){
   const activeCategories=categoryDefinitions();
   const scheduleSettings=currentScheduleSettings();
+  return `
+    <div class="card">
+      <h2>Pengaturan Jadwal Otomatis</h2>
+      <p class="muted">Pilih hari dan rentang tanggal jadwal. Pertandingan dapat berlangsung paralel di Meja berbeda tanpa menjadwalkan peserta yang sama bersamaan. Saat skor akhir disimpan, waktu aktual dicatat dan jadwal yang belum dimainkan pada tanggal itu disusun ulang. Jika slot hari itu habis, jam selesai diperpanjang khusus tanggal tersebut; jadwal tanggal lain tetap. Benturan jadwal manual juga menggeser pertandingan yang belum dimainkan pada tanggal yang sama. Pertandingan selesai atau terkunci tidak berubah.</p>
+      <div class="row">
+        <label>Tanggal mulai jadwal <input id="scheduleStartDate" type="date" required value="${scheduleSettings.startDate}"></label>
+        <label>Tanggal akhir jadwal <input id="scheduleEndDate" type="date" required value="${scheduleSettings.endDate}"></label>
+        <fieldset style="border:1px solid var(--line);border-radius:10px;padding:8px 12px"><legend>Hari bermain</legend><div class="row">${[['Senin',1],['Selasa',2],['Rabu',3],['Kamis',4],['Jumat',5],['Sabtu',6],['Minggu',0]].map(([label,day])=>`<label><input class="schedule-play-day" type="checkbox" value="${day}" ${scheduleSettings.playDays.includes(day)?'checked':''}> ${label}</label>`).join('')}</div></fieldset>
+        <label>Mulai pukul <input id="scheduleStartTime" type="time" required value="${currentScheduleSettings().startTime}"></label>
+        <label>Selesai pukul <input id="scheduleEndTime" type="time" required value="${currentScheduleSettings().endTime}"></label>
+        <label>Perkiraan durasi pertandingan (menit) <input id="scheduleDuration" type="number" min="5" max="240" value="${currentScheduleSettings().durationMinutes}"></label>
+        <label>Total pertandingan per hari <input id="scheduleDailyTotal" type="number" min="1" max="1000" value="${scheduleSettings.matchesPerDay}"></label>
+        <label>Jumlah Meja <input id="scheduleCourtCount" type="number" min="1" max="30" value="${scheduleSettings.courtCount}"></label>
+        ${activeCategories.map(category=>`<label>${h(category.title)} per hari <input id="scheduleDaily_${h(category.id)}" type="number" min="0" max="1000" value="${scheduleSettings.perCategory[category.id]??0}"></label>`).join('')}
+        <label>Urutan pertandingan <select id="scheduleOrder"><option value="alternating" ${scheduleSettings.order==='alternating'?'selected':''}>Selang-seling semua kategori</option><option value="A-first" ${scheduleSettings.order==='A-first'?'selected':''}>${h(categoryTitle('A'))} terlebih dahulu</option>${activeCategories.some(category=>category.id==='B')?`<option value="B-first" ${scheduleSettings.order==='B-first'?'selected':''}>${h(categoryTitle('B'))} terlebih dahulu</option>`:''}<option value="category-order" ${scheduleSettings.order==='category-order'?'selected':''}>Sesuai urutan kategori</option></select></label>
+      </div>
+      <p class="muted">Setiap Meja dapat menjalankan satu pertandingan per slot durasi. Kapasitas total pertandingan × durasi per jumlah Meja harus muat dalam rentang waktu; total dan kuota kategori tetap gabungan semua Meja. Pengaturan lama otomatis memakai Sabtu-Minggu dan rentang tanggal default.</p>
+      <button class="primary" onclick="saveScheduleSettings()">Simpan &amp; Atur Ulang Jadwal</button>
+    </div>
+  `;
+}
+function settingsPage(){
+  const activeCategories=categoryDefinitions();
   const activeCategoryCount=Math.max(1,Math.min(MAX_CATEGORIES,activeCategories.length));
   return `
     ${accessManagementPanel()}
@@ -1319,25 +1342,7 @@ function settingsPage(){
     </div>
 
     ${archiveManagerPanel()}
-
-    <div class="card">
-      <h2>Pengaturan Jadwal Otomatis</h2>
-      <p class="muted">Pilih hari dan rentang tanggal jadwal. Pertandingan dapat berlangsung paralel di Meja berbeda tanpa menjadwalkan peserta yang sama bersamaan. Saat skor akhir disimpan, waktu aktual dicatat dan jadwal yang belum dimainkan pada tanggal itu disusun ulang. Jika slot hari itu habis, jam selesai diperpanjang khusus tanggal tersebut; jadwal tanggal lain tetap. Benturan jadwal manual juga menggeser pertandingan yang belum dimainkan pada tanggal yang sama. Pertandingan selesai atau terkunci tidak berubah.</p>
-      <div class="row">
-        <label>Tanggal mulai jadwal <input id="scheduleStartDate" type="date" required value="${scheduleSettings.startDate}"></label>
-        <label>Tanggal akhir jadwal <input id="scheduleEndDate" type="date" required value="${scheduleSettings.endDate}"></label>
-        <fieldset style="border:1px solid var(--line);border-radius:10px;padding:8px 12px"><legend>Hari bermain</legend><div class="row">${[['Senin',1],['Selasa',2],['Rabu',3],['Kamis',4],['Jumat',5],['Sabtu',6],['Minggu',0]].map(([label,day])=>`<label><input class="schedule-play-day" type="checkbox" value="${day}" ${scheduleSettings.playDays.includes(day)?'checked':''}> ${label}</label>`).join('')}</div></fieldset>
-        <label>Mulai pukul <input id="scheduleStartTime" type="time" required value="${currentScheduleSettings().startTime}"></label>
-        <label>Selesai pukul <input id="scheduleEndTime" type="time" required value="${currentScheduleSettings().endTime}"></label>
-        <label>Perkiraan durasi pertandingan (menit) <input id="scheduleDuration" type="number" min="5" max="240" value="${currentScheduleSettings().durationMinutes}"></label>
-        <label>Total pertandingan per hari <input id="scheduleDailyTotal" type="number" min="1" max="1000" value="${scheduleSettings.matchesPerDay}"></label>
-        <label>Jumlah Meja <input id="scheduleCourtCount" type="number" min="1" max="30" value="${scheduleSettings.courtCount}"></label>
-        ${activeCategories.map(category=>`<label>${h(category.title)} per hari <input id="scheduleDaily_${h(category.id)}" type="number" min="0" max="1000" value="${scheduleSettings.perCategory[category.id]??0}"></label>`).join('')}
-        <label>Urutan pertandingan <select id="scheduleOrder"><option value="alternating" ${scheduleSettings.order==='alternating'?'selected':''}>Selang-seling semua kategori</option><option value="A-first" ${scheduleSettings.order==='A-first'?'selected':''}>${h(categoryTitle('A'))} terlebih dahulu</option>${activeCategories.some(category=>category.id==='B')?`<option value="B-first" ${scheduleSettings.order==='B-first'?'selected':''}>${h(categoryTitle('B'))} terlebih dahulu</option>`:''}<option value="category-order" ${scheduleSettings.order==='category-order'?'selected':''}>Sesuai urutan kategori</option></select></label>
-      </div>
-      <p class="muted">Setiap Meja dapat menjalankan satu pertandingan per slot durasi. Kapasitas total pertandingan × durasi per jumlah Meja harus muat dalam rentang waktu; total dan kuota kategori tetap gabungan semua Meja. Pengaturan lama otomatis memakai Sabtu-Minggu dan rentang tanggal default.</p>
-      <button class="primary" onclick="saveScheduleSettings()">Simpan &amp; Atur Ulang Jadwal</button>
-    </div>
+    ${scheduleSettingsPanel()}
 
     ${backgroundPanel()}
 
@@ -2175,7 +2180,7 @@ function schedulePage(){
     return `<tr><td>${h(match.id)}</td><td><div class="muted">${dateCell}</div></td><td>${timeCell}</td><td>${court}</td><td>${h(categoryTitle(match.cat))}</td><td>${h(match.round)}</td><td>${h(player(match.p1).name)} vs ${h(player(match.p2).name)}</td><td>${(match.sets||[]).map(set=>set.a+'-'+set.b).join(' · ')}</td><td>${matchStatusPill(match)}</td>${editCell}</tr>`;
   }).join('');
   const randomButton=editable&&window.adminHistoryAccess?'<button class="primary" onclick="randomizeSchedule()">Acak Jadwal</button>':'';
-  return `<div class="sectionhead"><h2>Jadwal Pertandingan</h2><div class="row">${randomButton}<button onclick="exportScheduleExcel()">Export Excel</button><button title="Membuka dialog cetak; pilih Simpan sebagai PDF." onclick="exportSchedulePDF()">Cetak / Simpan PDF</button>${pdfPrintHint()}<select id="filtercat" onchange="render()"><option value="all">Semua kategori</option>${categories.map(item=>`<option value="${h(item.id)}" ${category===item.id?'selected':''}>${h(item.title)}</option>`).join('')}</select><input id="filterdate" type="date" onchange="render()" value="${h(date)}"><label>Urutkan <select id="filtersort" onchange="render()"><option value="date-asc" ${sort==='date-asc'?'selected':''}>Tanggal &amp; jam naik</option><option value="date-desc" ${sort==='date-desc'?'selected':''}>Tanggal &amp; jam turun</option><option value="category-a" ${sort==='category-a'?'selected':''}>Urut kategori naik</option><option value="category-b" ${sort==='category-b'?'selected':''}>Urut kategori turun</option><option value="round" ${sort==='round'?'selected':''}>Ronde</option><option value="id" ${sort==='id'?'selected':''}>ID pertandingan</option></select></label><button onclick="clearFilters()">Reset</button></div></div><div class="card"><div class="tablewrap"><table><thead><tr><th>ID</th><th>Tanggal</th><th>Jam</th><th>Meja</th><th>Kategori</th><th>Round</th><th>Pemain</th><th>Hasil set</th><th>Status</th>${editable?'<th>Edit</th>':''}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
+  return `${editable?scheduleSettingsPanel():''}<div class="sectionhead"><h2>Jadwal Pertandingan</h2><div class="row">${randomButton}<button onclick="exportScheduleExcel()">Export Excel</button><button title="Membuka dialog cetak; pilih Simpan sebagai PDF." onclick="exportSchedulePDF()">Cetak / Simpan PDF</button>${pdfPrintHint()}<select id="filtercat" onchange="render()"><option value="all">Semua kategori</option>${categories.map(item=>`<option value="${h(item.id)}" ${category===item.id?'selected':''}>${h(item.title)}</option>`).join('')}</select><input id="filterdate" type="date" onchange="render()" value="${h(date)}"><label>Urutkan <select id="filtersort" onchange="render()"><option value="date-asc" ${sort==='date-asc'?'selected':''}>Tanggal &amp; jam naik</option><option value="date-desc" ${sort==='date-desc'?'selected':''}>Tanggal &amp; jam turun</option><option value="category-a" ${sort==='category-a'?'selected':''}>Urut kategori naik</option><option value="category-b" ${sort==='category-b'?'selected':''}>Urut kategori turun</option><option value="round" ${sort==='round'?'selected':''}>Ronde</option><option value="id" ${sort==='id'?'selected':''}>ID pertandingan</option></select></label><button onclick="clearFilters()">Reset</button></div></div><div class="card"><div class="tablewrap"><table><thead><tr><th>ID</th><th>Tanggal</th><th>Jam</th><th>Meja</th><th>Kategori</th><th>Round</th><th>Pemain</th><th>Hasil set</th><th>Status</th>${editable?'<th>Edit</th>':''}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
 
 function exportStageLabel(match){if(match.stage==='group')return 'Penyisihan Grup';if(match.stage==='knockout')return 'Babak Gugur';return currentTournamentSettings().format==='round-robin'?'LIGA / LEAGUE / ROUND ROBIN':'Pertandingan'}
@@ -3673,6 +3678,54 @@ window.cloudScheduleUpdate=async(matchId,date,start,court='',scheduleUpdates=[])
     throw error;
   }
 };
+window.cloudScheduleSettingsSave=async(settings,nextMatches,previousMatches,expectedCompetitionId)=>{
+  const user=auth.currentUser;
+  const canEditSchedule=window.canEditTab?.('jadwal')===true;
+  if(!user||(user.uid!==adminUid&&!canEditSchedule))throw new Error('Diperlukan izin Edit pada tab Jadwal untuk mengubah pengaturan jadwal.');
+  const data=window.getLigaState(),matches=data?.matches||[];
+  if((data?.competitionId||'liga678-initial')!==expectedCompetitionId)throw new Error('Kompetisi aktif berubah. Muat ulang halaman sebelum menyimpan pengaturan jadwal.');
+  if(!Array.isArray(nextMatches)||!Array.isArray(previousMatches))throw new Error('Data jadwal tidak valid.');
+  const updates={
+    'liga678/data/scheduleSettings':toFirebasePayload(settings),
+    'liga678/publicData/scheduleSettings':toFirebasePayload(settings)
+  };
+  const previousById=new Map(previousMatches.map(match=>[match.id,match]));
+  const timestamp=Date.now(),descriptions=[];
+  for(const scheduled of nextMatches){
+    const previous=previousById.get(scheduled.id),index=previousMatches.findIndex(match=>match.id===scheduled.id);
+    if(!previous||index<0||!matches.some(match=>match.id===scheduled.id))throw new Error('Daftar pertandingan jadwal tidak valid.');
+    if(!['date','start','end','court'].some(field=>String(previous[field]??'')!==String(scheduled[field]??'')))continue;
+    if(window.Liga678ScheduleRules.isScheduleLocked(previous,previous.status==='completed')){
+      throw new Error(`Jadwal ${scheduled.id} sudah selesai atau terkunci dan tidak dapat diubah.`);
+    }
+    const hasValidSlot=/^\d{4}-\d{2}-\d{2}$/.test(scheduled.date)&&/^([01]\d|2[0-3]):[0-5]\d$/.test(scheduled.start);
+    const isUnscheduled=scheduled.date==='Belum dijadwalkan'&&scheduled.start===''&&scheduled.end==='';
+    if(!hasValidSlot&&!isUnscheduled)throw new Error(`Tanggal atau jam pertandingan ${scheduled.id} tidak valid.`);
+    if(scheduled.end!==''&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(scheduled.end))throw new Error(`Jam selesai ${scheduled.id} tidak valid.`);
+    const courtCount=Number(settings.courtCount);
+    if(scheduled.court!==''&&(!Number.isInteger(Number(scheduled.court))||Number(scheduled.court)<1||Number(scheduled.court)>courtCount)){
+      throw new Error(`Meja pertandingan ${scheduled.id} tidak valid.`);
+    }
+    for(const field of ['date','start','end','court']){
+      updates[`liga678/data/matches/${index}/${field}`]=scheduled[field]??'';
+      updates[`liga678/publicData/matches/${index}/${field}`]=scheduled[field]??'';
+    }
+    updates[`liga678/data/matches/${index}/scheduleUpdatedAt`]=timestamp;
+    updates[`liga678/publicData/matches/${index}/scheduleUpdatedAt`]=timestamp;
+    descriptions.push(`${scheduled.id} · ${scheduled.date} ${scheduled.start}`);
+  }
+  const historyData={...data,scheduleSettings:settings,matches:nextMatches};
+  updates[`liga678/dashboardHistory/${push(dashboardHistoryRef).key}`]=makeDashboardHistoryRecord(historyData,'Pengaturan jadwal diperbarui',['Jadwal'],descriptions.join('; '));
+  setFirebaseStatus('Menyimpan pengaturan jadwal…');
+  try{
+    await queueFirebaseOperation(()=>update(ref(db),updates));
+    setFirebaseStatus('Online · pengaturan jadwal tersimpan');
+    return true;
+  }catch(error){
+    setFirebaseStatus('Gagal menyimpan pengaturan jadwal: '+error.message);
+    throw error;
+  }
+};
 window.cloudScheduleLockUpdate=async(matchId,locked)=>{
   if(auth.currentUser?.uid!==adminUid)throw new Error('Hanya Admin yang dapat mengunci atau membuka kunci jadwal.');
   if(typeof locked!=='boolean')throw new Error('Status kunci jadwal tidak valid.');
@@ -4207,44 +4260,44 @@ try{
   if((m.sets||[]).length>0&&!confirm('Pertandingan ini sudah memiliki skor. Timpa skor resmi yang ada?'))return;
   let idx=league.matches.findIndex(x=>x.id===m.id);
   if(idx<0)return alert('Indeks pertandingan tidak ditemukan');
-  const oldSets=JSON.parse(JSON.stringify(m.sets||[])),previousVersion=scoreVersion(m),now=Date.now(),historyKey=push(ref(db,'liga678/scoreHistory')).key;
-  const updated=league.matches.map(match=>({...match}));
-  const completed=updated.find(match=>match.id===m.id);
-  completed.sets=ss;
-  completed.status='completed';
-  completed.scoreUpdatedAt=now;
-  completed.date=localDateISO(new Date(now));
-  completed.start=localClockTime(new Date(now));
-  completed.end=completed.start;
-  const idSeed=updated.reduce((maximum,match)=>Math.max(maximum,Number(String(match.id||'').replace(/\D/g,''))||0),0);
-  const updatedMatches=autoScheduleMatchesWithinDay(updated,completed.date,now,idSeed,[m.id]);
-  const scheduleUpdates=updatedMatches.filter(match=>match.id===m.id||league.matches.some(previous=>previous.id===match.id&&['date','start','end','court'].some(field=>String(previous[field]??'')!==String(match[field]??''))))
-   .map(match=>({id:match.id,date:match.date,start:match.start,end:match.end,court:match.court??'',scheduleUpdatedAt:now}));
-  for(const scheduled of scheduleUpdates){
-   const scheduledIndex=league.matches.findIndex(match=>match.id===scheduled.id);
-   for(const field of ['date','start','end','court']){
-    updates[`liga678/data/matches/${scheduledIndex}/${field}`]=scheduled[field]??'';
-    updates[`liga678/publicData/matches/${scheduledIndex}/${field}`]=scheduled[field]??'';
-   }
-   updates[`liga678/data/matches/${scheduledIndex}/scheduleUpdatedAt`]=now;
-   updates[`liga678/publicData/matches/${scheduledIndex}/scheduleUpdatedAt`]=now;
-  }
-  const submittedVersion=JSON.stringify({sets:ss,updatedAt:now,updatedBy:'Umpire'});
-  const historyEntry={matchId:m.id,competitionId:league.competitionId||'liga678-initial',oldSets,newSets:ss,action:'umpire_submit',updatedBy:user.uid,updatedByEmail:user.email||'',updatedByRole:'umpire',updatedAt:now};
-  const updates={};
-  updates[`liga678/data/matches/${idx}/sets`]=ss;
-  updates[`liga678/data/matches/${idx}/status`]='completed';
-  updates[`liga678/data/matches/${idx}/scoreUpdatedAt`]=now;
-  updates[`liga678/data/matches/${idx}/scoreUpdatedByLabel`]='Umpire';
-  updates[`liga678/data/matches/${idx}/scoreFixtureVersion`]=Number(m.fixtureVersion)||0;
-  updates[`liga678/publicData/matches/${idx}/sets`]=ss;
-  updates[`liga678/publicData/matches/${idx}/status`]='completed';
-  updates[`liga678/publicData/matches/${idx}/scoreUpdatedAt`]=now;
-  updates[`liga678/publicData/matches/${idx}/scoreUpdatedByLabel`]='Umpire';
-  updates[`liga678/publicData/matches/${idx}/scoreFixtureVersion`]=Number(m.fixtureVersion)||0;
-  updates[`liga678/scoreHistory/${historyKey}`]=historyEntry;
   try{
-    await update(ref(db),updates);
+   const oldSets=JSON.parse(JSON.stringify(m.sets||[])),previousVersion=scoreVersion(m),now=Date.now(),historyKey=push(ref(db,'liga678/scoreHistory')).key;
+   const updates={};
+   const updated=league.matches.map(match=>({...match}));
+   const completed=updated.find(match=>match.id===m.id);
+   completed.sets=ss;
+   completed.status='completed';
+   completed.scoreUpdatedAt=now;
+   completed.date=localDateISO(new Date(now));
+   completed.start=localClockTime(new Date(now));
+   completed.end=completed.start;
+   const idSeed=updated.reduce((maximum,match)=>Math.max(maximum,Number(String(match.id||'').replace(/\D/g,''))||0),0);
+   const updatedMatches=autoScheduleMatchesWithinDay(updated,completed.date,now,idSeed,[m.id]);
+   const scheduleUpdates=updatedMatches.filter(match=>match.id===m.id||league.matches.some(previous=>previous.id===match.id&&['date','start','end','court'].some(field=>String(previous[field]??'')!==String(match[field]??''))))
+    .map(match=>({id:match.id,date:match.date,start:match.start,end:match.end,court:match.court??'',scheduleUpdatedAt:now}));
+   for(const scheduled of scheduleUpdates){
+    const scheduledIndex=league.matches.findIndex(match=>match.id===scheduled.id);
+    for(const field of ['date','start','end','court']){
+     updates[`liga678/data/matches/${scheduledIndex}/${field}`]=scheduled[field]??'';
+     updates[`liga678/publicData/matches/${scheduledIndex}/${field}`]=scheduled[field]??'';
+    }
+    updates[`liga678/data/matches/${scheduledIndex}/scheduleUpdatedAt`]=now;
+    updates[`liga678/publicData/matches/${scheduledIndex}/scheduleUpdatedAt`]=now;
+   }
+   const submittedVersion=JSON.stringify({sets:ss,updatedAt:now,updatedBy:'Umpire'});
+   const historyEntry={matchId:m.id,competitionId:league.competitionId||'liga678-initial',oldSets,newSets:ss,action:'umpire_submit',updatedBy:user.uid,updatedByEmail:user.email||'',updatedByRole:'umpire',updatedAt:now};
+   updates[`liga678/data/matches/${idx}/sets`]=ss;
+   updates[`liga678/data/matches/${idx}/status`]='completed';
+   updates[`liga678/data/matches/${idx}/scoreUpdatedAt`]=now;
+   updates[`liga678/data/matches/${idx}/scoreUpdatedByLabel`]='Umpire';
+   updates[`liga678/data/matches/${idx}/scoreFixtureVersion`]=Number(m.fixtureVersion)||0;
+   updates[`liga678/publicData/matches/${idx}/sets`]=ss;
+   updates[`liga678/publicData/matches/${idx}/status`]='completed';
+   updates[`liga678/publicData/matches/${idx}/scoreUpdatedAt`]=now;
+   updates[`liga678/publicData/matches/${idx}/scoreUpdatedByLabel`]='Umpire';
+   updates[`liga678/publicData/matches/${idx}/scoreFixtureVersion`]=Number(m.fixtureVersion)||0;
+   updates[`liga678/scoreHistory/${historyKey}`]=historyEntry;
+   await update(ref(db),updates);
     Object.assign(m,{sets:ss,status:'completed',scoreUpdatedAt:now,scoreUpdatedByLabel:'Umpire'});
     for(const scheduled of scheduleUpdates){
      const scheduledMatch=league.matches.find(match=>match.id===scheduled.id);
@@ -4260,7 +4313,7 @@ try{
     alert('Skor resmi berhasil disimpan. Tanggal dan jam diperbarui, lalu jadwal pertandingan hari ini disesuaikan.');
   }catch(e){
     console.error('DETAIL FIREBASE:',{code:e.code,message:e.message,uid:user?.uid});
-    alert('Gagal menyimpan: '+e.code+' | '+e.message);
+    alert('Gagal menyimpan: '+(e.code||'ERROR')+' | '+e.message);
   }
  };
 // LOGIN UMPIRE
